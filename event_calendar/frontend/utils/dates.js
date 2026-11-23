@@ -3,7 +3,19 @@ export const MONTHS_FR = [
   "Juillet", "Aout", "Septembre", "Octobre", "Novembre", "Decembre",
 ];
 
-export const DAYS_SHORT = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+// Indexed like Date.getDay(): 0 = Sunday … 6 = Saturday.
+export const DAYS_SHORT = ["Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"];
+
+// Normalize the "weekStart" custom property (JS day number, default Monday).
+export function parseWeekStart(value) {
+  const n = parseInt(value, 10);
+  return Number.isInteger(n) && n >= 0 && n <= 6 ? n : 1;
+}
+
+// Weekday labels in display order, starting at weekStart.
+export function weekDayLabels(weekStart) {
+  return Array.from({ length: 7 }, (_, i) => DAYS_SHORT[(weekStart + i) % 7]);
+}
 
 // Single source of truth for reading a DATE / DATE_TIME cell.
 // Always returns an ISO string ("YYYY-MM-DD" or "YYYY-MM-DDTHH:mm:ss.SSSZ") or null.
@@ -69,13 +81,13 @@ export function toDateKey(y, m, d) {
   return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
-export function buildCalendarGrid(year, month) {
+export function buildCalendarGrid(year, month, weekStart = 1) {
   const now = new Date();
   const todayKey = toDateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
 
-  // First day of month: convert JS Sunday=0 to Monday=0
+  // Empty cells before the 1st, counted from the configured first weekday
   const jsDay = new Date(year, month - 1, 1).getDay();
-  const offset = (jsDay + 6) % 7;
+  const offset = (jsDay - weekStart + 7) % 7;
 
   const daysInMonth = new Date(year, month, 0).getDate();
 
@@ -98,10 +110,11 @@ export function buildCalendarGrid(year, month) {
   return weeks;
 }
 
-export function getMonday(date) {
+// First day of the week containing `date`, given the configured first weekday.
+export function getWeekStart(date, weekStart = 1) {
   const d = new Date(date);
   const day = d.getDay();
-  const diff = (day + 6) % 7;
+  const diff = (day - weekStart + 7) % 7;
   d.setDate(d.getDate() - diff);
   return d;
 }
@@ -122,9 +135,9 @@ export function buildDaysGrid(startDate, numDays) {
   return cells;
 }
 
-export function build2WeeksGrid(refDate) {
-  const monday = getMonday(refDate);
-  const cells = buildDaysGrid(monday, 14);
+export function build2WeeksGrid(refDate, weekStart = 1) {
+  const start = getWeekStart(refDate, weekStart);
+  const cells = buildDaysGrid(start, 14);
   const weeks = [];
   for (let i = 0; i < cells.length; i += 7) {
     weeks.push(cells.slice(i, i + 7));

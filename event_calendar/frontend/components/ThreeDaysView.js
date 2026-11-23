@@ -37,7 +37,6 @@ export function ThreeDaysView({
         <div className="grid grid-cols-3 flex-1">
           {days.map((cell) => {
             const jsDate = new Date(cell.year, cell.month - 1, cell.day);
-            const dayOfWeek = (jsDate.getDay() + 6) % 7;
             return (
               <div
                 key={cell.dateKey}
@@ -45,7 +44,7 @@ export function ThreeDaysView({
                   cell.isToday ? "text-blue-blueBright" : "text-gray-gray400 dark:text-gray-gray500"
                 }`}
               >
-                <div>{DAYS_SHORT[dayOfWeek]}.</div>
+                <div>{DAYS_SHORT[jsDate.getDay()]}.</div>
                 <div
                   className={`text-lg font-semibold ${
                     cell.isToday ? "text-blue-blueBright" : "text-gray-gray700 dark:text-gray-gray200"

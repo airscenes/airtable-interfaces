@@ -11,8 +11,9 @@ import {
   build2WeeksGrid,
   build3DaysGrid,
   buildCalendarGrid,
-  getMonday,
+  getWeekStart,
   groupEventsByDate,
+  parseWeekStart,
 } from "./utils/dates";
 import { getCustomProperties } from "./utils/customProperties";
 import { CalendarHeader } from "./components/CalendarHeader";
@@ -32,6 +33,7 @@ function CalendarApp() {
   const nameField2 = customPropertyValueByKey.nameField2;
   const colorField = customPropertyValueByKey.colorField;
   const projetLinkField = customPropertyValueByKey.projetLinkField;
+  const weekStart = parseWeekStart(customPropertyValueByKey.weekStart);
 
   const eventRecords = useRecords(eventsTable);
   const projetRecords = useRecords(projetsTable);
@@ -43,10 +45,10 @@ function CalendarApp() {
   const currentMonth = refDate.getMonth() + 1;
 
   const monthGrid = useMemo(
-    () => buildCalendarGrid(currentYear, currentMonth),
-    [currentYear, currentMonth]
+    () => buildCalendarGrid(currentYear, currentMonth, weekStart),
+    [currentYear, currentMonth, weekStart]
   );
-  const twoWeeksGrid = useMemo(() => build2WeeksGrid(refDate), [refDate]);
+  const twoWeeksGrid = useMemo(() => build2WeeksGrid(refDate, weekStart), [refDate, weekStart]);
   const threeDaysGrid = useMemo(() => build3DaysGrid(refDate), [refDate]);
   const eventsByDate = useMemo(
     () => groupEventsByDate(eventRecords, dateField),
@@ -82,15 +84,15 @@ function CalendarApp() {
       return `${MONTHS_FR[currentMonth - 1]} ${currentYear}`;
     }
     if (viewMode === "2weeks") {
-      const monday = getMonday(refDate);
-      const end = new Date(monday);
+      const start = getWeekStart(refDate, weekStart);
+      const end = new Date(start);
       end.setDate(end.getDate() + 13);
-      const startDay = monday.getDate();
-      const startMonth = MONTHS_FR[monday.getMonth()];
+      const startDay = start.getDate();
+      const startMonth = MONTHS_FR[start.getMonth()];
       const endDay = end.getDate();
       const endMonth = MONTHS_FR[end.getMonth()];
       const endYear = end.getFullYear();
-      if (monday.getMonth() === end.getMonth()) {
+      if (start.getMonth() === end.getMonth()) {
         return `${startDay} - ${endDay} ${endMonth} ${endYear}`;
       }
       return `${startDay} ${startMonth} - ${endDay} ${endMonth} ${endYear}`;
@@ -138,11 +140,11 @@ function CalendarApp() {
       />
 
       {viewMode === "month" && (
-        <WeeksGridView weeks={monthGrid} eventsByDate={eventsByDate} cellProps={cellProps} />
+        <WeeksGridView weeks={monthGrid} weekStart={weekStart} eventsByDate={eventsByDate} cellProps={cellProps} />
       )}
 
       {viewMode === "2weeks" && (
-        <WeeksGridView weeks={twoWeeksGrid} eventsByDate={eventsByDate} cellProps={cellProps} />
+        <WeeksGridView weeks={twoWeeksGrid} weekStart={weekStart} eventsByDate={eventsByDate} cellProps={cellProps} />
       )}
 
       {viewMode === "3days" && (
