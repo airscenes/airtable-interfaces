@@ -1,0 +1,200 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { initializeBlock, useBase, useRecords, useCustomProperties } from "@airtable/blocks/interface/ui";
+import { FieldType } from "@airtable/blocks/interface/models";
+import CreditList from "./components/CreditList";
+import CreditDetail from "./components/CreditDetail";
+import NewCreditForm from "./components/NewCreditForm";
+import { Message } from "./components/ui";
+import { normalize } from "./utils/helpers";
+import { parseDepenseRules } from "./utils/depenses";
+import "./style.css";
+
+// ─── Custom properties ───────────────────────────────────────────────────────
+
+const findTable = (base, ...names) => {
+  const wanted = names.map(normalize);
+  return base.tables.find((t) => wanted.includes(normalize(t.name))) || null;
+};
+const findField = (table, ...names) => {
+  if (!table) return undefined;
+  const wanted = names.map(normalize);
+  return table.fields.find((f) => wanted.includes(normalize(f.name)));
+};
+const typeIs = (...types) => (f) => {
+  try {
+    return types.includes(f.config.type);
+  } catch {
+    return false;
+  }
+};
+const isLink = typeIs(FieldType.MULTIPLE_RECORD_LINKS);
+const isCheckbox = typeIs(FieldType.CHECKBOX);
+
+function buildCustomProperties(base, current) {
+  const creditsTable = current.creditsTable || findTable(base, "credit_impot", "Crédits d'impôt");
+  const canauxTable = current.canauxTable || findTable(base, "Canaux");
+  const depensesTable = current.depensesTable || findTable(base, "Dépenses");
+  const comptesTable = current.comptesTable || findTable(base, "Comptes");
+
+  const field = (key, label, table, names, extra = {}) => ({
+    key,
+    label,
+    type: "field",
+    table,
+    defaultValue: findField(table, ...names),
+    ...extra,
+  });
+
+  const props = [
+    // credit_impot
+    { key: "creditsTable", label: "Table des crédits d'impôt", type: "table", defaultValue: creditsTable || undefined },
+    field("ciNomField", "Crédit : Nom (champ principal)", creditsTable, ["Nom"]),
+    field("ciCanalField", "Crédit : lien Canal", creditsTable, ["Canal"], { shouldFieldBeAllowed: isLink }),
+    field("ciExerciceField", "Crédit : Exercice", creditsTable, ["Exercice"]),
+    field("ciTypeField", "Crédit : Type", creditsTable, ["Type"]),
+    field("ciArtisteField", "Crédit : Artiste", creditsTable, ["Artiste"]),
+    field("ciTitreField", "Crédit : Titre", creditsTable, ["Titre"]),
+    field("ciDateRefField", "Crédit : Date de référence", creditsTable, ["date_reference"]),
+    field("ciLimiteField", "Crédit : Limite dépôt SODEC", creditsTable, ["Limite dépôt SODEC"]),
+    field("ciEtapeField", "Crédit : Étape", creditsTable, ["Étape"]),
+    field("ciDemandeField", "Crédit : Crédit demandé", creditsTable, ["Crédit demandé"]),
+    field("ciAccepteField", "Crédit : Crédit accepté", creditsTable, ["Crédit accepté"]),
+    field("ciNotesField", "Crédit : Notes", creditsTable, ["Notes"]),
+
+    // Canaux (new record picker)
+    { key: "canauxTable", label: "Table des Canaux", type: "table", defaultValue: canauxTable || undefined },
+    field("canauxInactifField", "Canal : Inactif (caché du choix, optionnel)", canauxTable, ["Inactif"], { shouldFieldBeAllowed: isCheckbox }),
+
+    // Dépenses
+    { key: "depensesTable", label: "Table des Dépenses", type: "table", defaultValue: depensesTable || undefined },
+    field("depCanalField", "Dépense : lien Canaux", depensesTable, ["Canaux"], { shouldFieldBeAllowed: isLink }),
+    field("depCompteField", "Dépense : lien Comptes", depensesTable, ["Comptes"], { shouldFieldBeAllowed: isLink }),
+    field("depMontantField", "Dépense : Montant", depensesTable, ["Montant"]),
+    field("depDateField", "Dépense : Date", depensesTable, ["date_depenses", "Date de facture"]),
+    field("depFournisseurField", "Dépense : Fournisseur", depensesTable, ["Fournisseur"]),
+    field("depNotesField", "Dépense : Notes", depensesTable, ["notes_depenses", "Notes"]),
+
+    // Comptes
+    { key: "comptesTable", label: "Table des Comptes", type: "table", defaultValue: comptesTable || undefined },
+    field("comptesNumeroField", "Compte : numéro", comptesTable, ["numero_compte"]),
+    {
+      key: "depensesFiltresJson",
+      label:
+        'Filtres de dépenses (JSON) : {"Catégorie":"5100-5199, 52xx, !5250"} ou par type {"Spectacle":{…},"*":{…}}',
+      type: "string",
+      defaultValue: "",
+    },
+  ];
+  // A field property whose table isn't available (not in Données yet) crashes the SDK.
+  return props.filter((p) => p.type !== "field" || p.table);
+}
+
+// ─── App ─────────────────────────────────────────────────────────────────────
+
+function CreditsApp({ cfg }) {
+  const base = useBase();
+  const records = useRecords(cfg.creditsTable);
+  const [selectedId, setSelectedId] = useState(null);
+  const [showNew, setShowNew] = useState(false);
+  const rules = useMemo(() => parseDepenseRules(cfg.depensesFiltresJson), [cfg.depensesFiltresJson]);
+
+  const canEdit = useMemo(() => {
+    try {
+      return cfg.creditsTable.hasPermissionToUpdateRecords();
+    } catch {
+      return false;
+    }
+  }, [cfg.creditsTable]);
+  // Why "Nouveau" is disabled (null = enabled). The button is always shown so the reason is visible.
+  const createBlocker = useMemo(() => {
+    let allowed = false;
+    try {
+      allowed = cfg.creditsTable.hasPermissionToCreateRecords();
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) return "Création non permise : autorisez l’ajout d’enregistrements pour cette extension (réglages de l’élément / permissions de la page).";
+    if (!cfg.canauxTable) return "Table des Canaux introuvable : cochez-la comme visible dans Données puis choisissez-la dans les réglages.";
+    return null;
+  }, [cfg]);
+
+  const selected = selectedId ? (records || []).find((r) => r.id === selectedId) : null;
+
+  if (selectedId) {
+    if (!selected) {
+      return (
+        <div className="p-6 text-gray-600 dark:text-gray-300">
+          <button type="button" onClick={() => setSelectedId(null)} className="text-sm text-blue-600 dark:text-blue-300 hover:underline mb-3">
+            ← Retour à la liste
+          </button>
+          <div>Chargement de la fiche… (si elle n’apparaît pas, la recherche de la page la masque peut-être)</div>
+        </div>
+      );
+    }
+    return <CreditDetail base={base} record={selected} cfg={cfg} canEdit={canEdit} rules={rules} onBack={() => setSelectedId(null)} />;
+  }
+
+  return (
+    <>
+      <CreditList base={base} records={records} cfg={cfg} createBlocker={createBlocker} onOpen={setSelectedId} onNew={() => setShowNew(true)} />
+      {showNew && (
+        <NewCreditForm
+          base={base}
+          cfg={cfg}
+          creditRecords={records}
+          onCancel={() => setShowNew(false)}
+          onCreated={(id) => {
+            setShowNew(false);
+            setSelectedId(id);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function Root() {
+  const valuesRef = useRef({});
+  const [tableIds, setTableIds] = useState("");
+  const getProps = useCallback(
+    (base) => buildCustomProperties(base, valuesRef.current),
+    // Re-evaluate when a table selection changes so field pickers follow the chosen table.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tableIds]
+  );
+  const { customPropertyValueByKey: cfg, errorState } = useCustomProperties(getProps);
+  valuesRef.current = cfg || {};
+  useEffect(() => {
+    const ids = ["creditsTable", "canauxTable", "depensesTable", "comptesTable"].map((k) => cfg?.[k]?.id || "").join("|");
+    setTableIds((prev) => (prev === ids ? prev : ids));
+  }, [cfg]);
+
+  const shell = (children) => <div className="min-h-screen bg-gray-gray50 dark:bg-gray-gray800">{children}</div>;
+
+  if (errorState) {
+    return shell(
+      <div className="p-8 max-w-lg mx-auto">
+        <Message tone="red" title="Erreur de configuration">{errorState.message || "Vérifiez les réglages de l'extension."}</Message>
+      </div>
+    );
+  }
+  const missing = [
+    ["creditsTable", "Table des crédits d'impôt"],
+    ["ciCanalField", "Crédit : lien Canal"],
+    ["ciExerciceField", "Crédit : Exercice"],
+    ["ciTypeField", "Crédit : Type"],
+  ].filter(([k]) => !cfg?.[k]);
+  if (missing.length) {
+    return shell(
+      <div className="p-8 max-w-lg mx-auto">
+        <Message title="Configuration requise">
+          Renseignez dans les réglages de l’extension : {missing.map(([, l]) => l).join(", ")}. Vérifiez aussi que la table et ses champs sont
+          cochés comme visibles dans la section Données.
+        </Message>
+      </div>
+    );
+  }
+  return shell(<CreditsApp cfg={cfg} />);
+}
+
+initializeBlock({ interface: () => <Root /> });
