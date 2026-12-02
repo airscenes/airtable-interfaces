@@ -9,27 +9,85 @@ import { categoriesForType, getCanalDepenses, useComptesById } from "../utils/de
 
 // Fields of the fiche, in display order. `key` = custom property of the field;
 // `showFor` (optional) = parts of the Type names the field applies to (accents / case ignored),
-// e.g. ["spectacle"] → only for Spectacle - Phase 1-3. `wide` = full row.
+// e.g. ["spectacle"] → only for Spectacle - Phase 1-3; `hideFor` = the reverse. `wide` = full row.
+// Sections follow the client's TEMPLATE_CI sheet.
+// Enregistrement sonore = every type but Vidéoclip and Spectacle (avoids matching "ep" inside other names).
+const NOT_ENR = ["videoclip", "spectacle"];
+
 const DETAIL_SECTIONS = [
   {
-    title: "Identification",
+    title: "Information générale",
     fields: [
       { key: "ciExerciceField", label: "Exercice" },
       { key: "ciTypeField", label: "Type" },
+      { key: "ciDateTravauxField", label: "Date premier travaux production" },
+      // Enregistrement sonore (Single / EP / Album)
+      { key: "ciDureeField", label: "Durée totale en minutes", hideFor: NOT_ENR },
+      { key: "ciCommercialisationField", label: "Commercialisation physique et/ou numérique", hideFor: NOT_ENR },
+      { key: "ciDateBmAlbumField", label: "Date BM album", hideFor: NOT_ENR },
+      { key: "ciDateParutionField", label: "Date de commercialisation", hideFor: NOT_ENR },
+      // Vidéoclip
+      { key: "ciDateBm1erClipField", label: "Date BM 1er clip", showFor: ["videoclip"] },
+      { key: "ciDateBmClipField", label: "Date BM clip", showFor: ["videoclip"] },
+      // Spectacle (the phase is part of the Type)
+      { key: "ciNbRepresentationsField", label: "# de représentations", showFor: ["spectacle"] },
+      { key: "ciDatePremiereField", label: "Date première présentation devant public", showFor: ["spectacle"] },
+      { key: "ciDateDebutPhaseField", label: "Date début de la phase", showFor: ["spectacle"] },
+      { key: "ciDateFinPhaseField", label: "Date fin de la phase", showFor: ["spectacle"] },
       { key: "ciDateRefField", label: "Date de référence (sortie / dernière représentation)" },
       { key: "ciLimiteField", label: "Limite dépôt SODEC" },
+      // Always on their own row, side by side.
+      {
+        key: "montants",
+        group: [
+          { key: "ciDemandeField", label: "Crédit demandé" },
+          { key: "ciAccepteField", label: "Crédit accepté" },
+        ],
+      },
     ],
   },
   {
-    title: "Montants",
+    title: "Dossier",
     fields: [
-      { key: "ciDemandeField", label: "Crédit demandé" },
-      { key: "ciAccepteField", label: "Crédit accepté" },
+      { key: "ciLienDbField", label: "Lien DB vers le projet" },
+      { key: "ciLienGabaritsField", label: "Lien vers gabarits CI" },
+      { key: "ciCertificatField", label: "Certificat (PDF)" },
+      { key: "ciInfoFinField", label: "Collecte information financière (Excel)" },
+      { key: "ciDateDepotField", label: "Date dépôt du dossier à la SODEC" },
+      { key: "ciNoDossierField", label: "# dossier attribué par la SODEC" },
+      { key: "ciNotesField", label: "Journal (notes - échanges SODEC)", wide: true },
     ],
   },
   {
-    title: "Suivi",
-    fields: [{ key: "ciNotesField", label: "Notes", wide: true }],
+    title: "Personnel clé",
+    fields: [
+      { key: "ciEquipeEnrField", label: "Équipe enregistrement", wide: true, hideFor: ["spectacle"] },
+      { key: "ciEquipeSpecField", label: "Équipe spectacle", wide: true, showFor: ["spectacle"] },
+    ],
+  },
+  {
+    title: "Checklist",
+    checklist: true,
+    fields: [
+      { key: "ciChkContratField", label: "Contrat production obtenu (cession de droits au producteur)" },
+      { key: "ciChkBudgetField", label: "Budget type complété" },
+      { key: "ciChkVentilationField", label: "Ventilation complétée" },
+      { key: "ciChkStructureField", label: "Structure financière complétée" },
+      { key: "ciChkDeclarationField", label: "Déclaration du demandeur" },
+      { key: "ciChkPochetteField", label: "Pochette numérique incluant la liste des crédits", hideFor: NOT_ENR },
+      { key: "ciChkLicencesField", label: "Licences de reproductions déposées", hideFor: NOT_ENR },
+      { key: "ciChkPanoramaField", label: "Preuve de commercialisation (Vidéogramme - PANORAMA)", showFor: ["videoclip"] },
+      { key: "ciChkHyperlienField", label: "Hyperlien vers une copie du clip numérique", showFor: ["videoclip"] },
+      { key: "ciChkContratsDiffField", label: "Contrats de diffusion ou de location de salle obtenus", showFor: ["spectacle"] },
+      { key: "ciChkCalendrierField", label: "Calendrier final", showFor: ["spectacle"] },
+      { key: "ciChkHistoriqueField", label: "Historique et brève description du projet", showFor: ["spectacle"] },
+      { key: "ciChkPiecesField", label: "Liste des pièces interprétées avec noms des auteurs/compositeurs", showFor: ["spectacle"] },
+      { key: "ciChkPromoField", label: "Matériel promotionnel avec logos", showFor: ["spectacle"] },
+    ],
+  },
+  {
+    title: "Information complémentaire",
+    fields: [{ key: "ciCanalField", label: "Canal associé", wide: true }],
   },
 ];
 
@@ -47,7 +105,7 @@ function EtapeStepper({ record, field, base, canEdit, onSave }) {
             type="button"
             disabled={!canEdit}
             onClick={() => onSave(field, { name: c.name })}
-            className={`flex-1 min-w-[120px] text-xs font-medium px-2 py-2 rounded-md border transition-colors ${
+            className={`flex-1 min-w-[120px] text-sm font-medium px-2 py-2 rounded-md border transition-colors ${
               i === idx
                 ? "bg-blue-blue text-white border-blue-blue"
                 : done
@@ -88,12 +146,12 @@ function DepensesContent({ cfg, canalId, type, rules }) {
     <div className="space-y-3">
       {rules.error && <Message tone="red" title="Filtres de dépenses">{rules.error}</Message>}
       {!rules.configured && !rules.error && (
-        <div className="flex items-center gap-2 text-sm text-orange-700 dark:text-orange-300">
+        <div className="flex items-center gap-2 text-base text-orange-700 dark:text-orange-300">
           <WarningIcon size={16} /> Filtres de comptes non configurés : toutes les dépenses du canal sont affichées.
         </div>
       )}
       {rules.configured && data.horsFiltre > 0 && (
-        <div className="text-xs text-gray-500 dark:text-gray-400">
+        <div className="text-sm text-gray-500 dark:text-gray-400">
           {data.horsFiltre} dépense{data.horsFiltre > 1 ? "s" : ""} du canal hors des comptes retenus pour ce type.
         </div>
       )}
@@ -106,7 +164,7 @@ function DepensesContent({ cfg, canalId, type, rules }) {
               <span className="tabular-nums">{fmtCurrency(cat.total)}</span>
             </div>
             {cat.comptes.map((c) => (
-              <div key={c.name} className="flex justify-between text-xs text-gray-600 dark:text-gray-300">
+              <div key={c.name} className="flex justify-between text-sm text-gray-600 dark:text-gray-300">
                 <span className="truncate mr-2">{c.name}</span>
                 <span className="tabular-nums shrink-0">{fmtCurrency(c.total)}</span>
               </div>
@@ -114,20 +172,20 @@ function DepensesContent({ cfg, canalId, type, rules }) {
           </div>
         ))}
         <div className="border-2 border-blue-200 dark:border-blue-800 rounded-lg p-3 flex flex-col justify-center">
-          <div className="text-xs uppercase text-gray-500 dark:text-gray-400">Total des dépenses retenues</div>
+          <div className="text-sm uppercase text-gray-500 dark:text-gray-400">Total des dépenses retenues</div>
           <div className="text-2xl font-bold tabular-nums">{fmtCurrency(data.total)}</div>
-          <div className="text-xs text-gray-500 dark:text-gray-400">{data.lignes.length} ligne{data.lignes.length > 1 ? "s" : ""}</div>
+          <div className="text-sm text-gray-500 dark:text-gray-400">{data.lignes.length} ligne{data.lignes.length > 1 ? "s" : ""}</div>
         </div>
       </div>
 
       {data.lignes.length > 0 && (
         <div>
-          <button type="button" className="text-sm text-blue-600 dark:text-blue-300 hover:underline mb-2" onClick={() => setShowLines((s) => !s)}>
+          <button type="button" className="text-base text-blue-600 dark:text-blue-300 hover:underline mb-2" onClick={() => setShowLines((s) => !s)}>
             {showLines ? "Masquer le détail" : "Afficher le détail"}
           </button>
           {showLines && (
             <div className="overflow-x-auto border border-gray-200 dark:border-gray-600 rounded-lg">
-              <table className="w-full text-sm min-w-[700px]">
+              <table className="w-full text-base min-w-[700px]">
                 <thead>
                   <tr className="bg-gray-50 dark:bg-gray-gray800 text-left text-gray-700 dark:text-gray-200">
                     <th className="px-3 py-2 w-[100px]">Date</th>
@@ -161,7 +219,7 @@ function DepensesContent({ cfg, canalId, type, rules }) {
           )}
         </div>
       )}
-      {data.lignes.length === 0 && <div className="text-sm text-gray-400">Aucune dépense retenue pour ce canal.</div>}
+      {data.lignes.length === 0 && <div className="text-base text-gray-400">Aucune dépense retenue pour ce canal.</div>}
     </div>
   );
 }
@@ -190,23 +248,38 @@ export default function CreditDetail({ base, record, cfg, canEdit, rules, onBack
   };
 
   const typeNorm = normalize(type);
-  const visibleFor = (f) => !f.showFor || f.showFor.some((s) => typeNorm.includes(normalize(s)));
+  const matches = (parts) => parts.some((s) => typeNorm.includes(normalize(s)));
+  const visibleFor = (f) => (!f.showFor || matches(f.showFor)) && !(f.hideFor && matches(f.hideFor));
+
+  const sections = useMemo(() => {
+    return DETAIL_SECTIONS.map((s) => ({
+      ...s,
+      fields: s.fields
+        .map((f) => {
+          if (!f.group) return cfg[f.key] && visibleFor(f) ? { ...f, id: f.key, field: cfg[f.key] } : null;
+          const group = f.group.filter((g) => cfg[g.key] && visibleFor(g)).map((g) => ({ ...g, id: g.key, field: cfg[g.key] }));
+          return group.length ? { ...f, id: f.key, group } : null;
+        })
+        .filter(Boolean),
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfg, typeNorm]);
 
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto text-gray-800 dark:text-gray-100">
-      <button type="button" onClick={onBack} className="flex items-center gap-1 text-sm text-blue-600 dark:text-blue-300 hover:underline mb-3">
+      <button type="button" onClick={onBack} className="flex items-center gap-1 text-base text-blue-600 dark:text-blue-300 hover:underline mb-3">
         <ArrowLeftIcon size={14} /> Retour à la liste
       </button>
 
       <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
         <div>
-          <div className="text-sm text-gray-500 dark:text-gray-400">{cellText(record, cfg.ciArtisteField) || "—"}</div>
+          <div className="text-base text-gray-500 dark:text-gray-400">{cellText(record, cfg.ciArtisteField) || "—"}</div>
           <h1 className="text-xl font-display font-bold">
             {cellText(record, cfg.ciTitreField) || canalName || record.name}
             <span className="text-gray-400 font-normal"> · {cellNumber(record, cfg.ciExerciceField) ?? "—"}</span>
           </h1>
         </div>
-        <button type="button" onClick={() => expandRecord(record)} className="flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:underline">
+        <button type="button" onClick={() => expandRecord(record)} className="flex items-center gap-1 text-sm text-gray-500 dark:text-gray-400 hover:underline">
           <ArrowSquareOutIcon size={14} /> Ouvrir l’enregistrement
         </button>
       </div>
@@ -216,26 +289,49 @@ export default function CreditDetail({ base, record, cfg, canEdit, rules, onBack
 
       {cfg.ciEtapeField && (
         <div className="bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4 mb-4">
-          <div className="text-xs font-semibold uppercase text-gray-500 dark:text-gray-400 mb-2">Étape</div>
+          <div className="text-sm font-semibold uppercase text-gray-500 dark:text-gray-400 mb-2">Étape</div>
           <EtapeStepper record={record} field={cfg.ciEtapeField} base={base} canEdit={canEdit} onSave={save} />
         </div>
       )}
 
       <div className="grid gap-4 lg:grid-cols-2 mb-4">
-        {DETAIL_SECTIONS.map((section) => {
-          const fields = section.fields.filter((f) => cfg[f.key] && visibleFor(f));
-          if (!fields.length) return null;
+        {sections.map((section) => {
+          if (!section.fields.length) return null;
           return (
             <div key={section.title} className="bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4">
-              <div className="text-xs font-semibold uppercase text-gray-500 dark:text-gray-400 mb-3">{section.title}</div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3">
-                {fields.map((f) => (
-                  <div key={f.key} className={f.wide ? "sm:col-span-2" : ""}>
-                    <label className="block text-xs text-gray-500 dark:text-gray-400 mb-1">{f.label}</label>
-                    <FieldEditor record={record} field={cfg[f.key]} base={base} canEdit={canEdit} onSave={save} />
-                  </div>
-                ))}
-              </div>
+              <div className="text-sm font-semibold uppercase text-gray-500 dark:text-gray-400 mb-3">{section.title}</div>
+              {section.checklist ? (
+                <div className="space-y-2">
+                  {section.fields.map((f) => (
+                    <label key={f.id} className={`flex items-start gap-2 text-base ${canEdit ? "cursor-pointer" : ""}`}>
+                      <span className="mt-0.5">
+                        <FieldEditor record={record} field={f.field} base={base} canEdit={canEdit} onSave={save} />
+                      </span>
+                      <span>{f.label}</span>
+                    </label>
+                  ))}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3">
+                  {section.fields.map((f) =>
+                    f.group ? (
+                      <div key={f.id} className="sm:col-span-2 grid grid-cols-2 gap-x-4">
+                        {f.group.map((g) => (
+                          <div key={g.id}>
+                            <label className="block text-sm text-gray-500 dark:text-gray-400 mb-1">{g.label}</label>
+                            <FieldEditor record={record} field={g.field} base={base} canEdit={canEdit} onSave={save} />
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div key={f.id} className={f.wide ? "sm:col-span-2" : ""}>
+                        <label className="block text-sm text-gray-500 dark:text-gray-400 mb-1">{f.label}</label>
+                        <FieldEditor record={record} field={f.field} base={base} canEdit={canEdit} onSave={save} />
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
             </div>
           );
         })}
@@ -244,7 +340,7 @@ export default function CreditDetail({ base, record, cfg, canEdit, rules, onBack
       {/* A type whose rule group has no compte (e.g. "Vidéoclip":{}) doesn't track dépenses. */}
       {!(rules.configured && categoriesForType(rules, type).length === 0) && (
         <div className="bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4">
-          <div className="text-xs font-semibold uppercase text-gray-500 dark:text-gray-400 mb-3">Dépenses du canal</div>
+          <div className="text-sm font-semibold uppercase text-gray-500 dark:text-gray-400 mb-3">Dépenses du canal</div>
           <DepensesSection cfg={cfg} canalId={canalId} type={type} rules={rules} />
         </div>
       )}

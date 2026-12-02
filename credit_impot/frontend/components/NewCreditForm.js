@@ -78,11 +78,11 @@ export default function NewCreditForm({ base, cfg, creditRecords, onCancel, onCr
       >
         <h2 className="text-lg font-bold mb-4">Nouveau crédit d’impôt</h2>
 
-        <label className="block text-xs font-medium uppercase text-gray-500 dark:text-gray-400 mb-1">Canal</label>
+        <label className="block text-sm font-medium uppercase text-gray-500 dark:text-gray-400 mb-1">Canal</label>
         {canal ? (
-          <div className="flex items-center justify-between gap-2 border border-blue-300 dark:border-blue-500 rounded-md px-3 py-2 mb-4 text-sm">
+          <div className="flex items-center justify-between gap-2 border border-blue-300 dark:border-blue-500 rounded-md px-3 py-2 mb-4 text-base">
             <span className="truncate">{canal.name}</span>
-            <button type="button" className="text-blue-600 dark:text-blue-300 text-xs hover:underline shrink-0" onClick={() => setCanal(null)}>
+            <button type="button" className="text-blue-600 dark:text-blue-300 text-sm hover:underline shrink-0" onClick={() => setCanal(null)}>
               Changer
             </button>
           </div>
@@ -97,13 +97,13 @@ export default function NewCreditForm({ base, cfg, creditRecords, onCancel, onCr
               className={`${inputClass} w-full mb-1`}
             />
             <div className="max-h-56 overflow-auto border border-gray-200 dark:border-gray-600 rounded-md">
-              {matches.length === 0 && <div className="px-3 py-2 text-sm text-gray-400">Aucun canal</div>}
+              {matches.length === 0 && <div className="px-3 py-2 text-base text-gray-400">Aucun canal</div>}
               {matches.map((c) => (
                 <button
                   key={c.id}
                   type="button"
                   onClick={() => setCanal(c)}
-                  className="block w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50 dark:hover:bg-gray-600 truncate"
+                  className="block w-full text-left px-3 py-1.5 text-base hover:bg-blue-50 dark:hover:bg-gray-600 truncate"
                 >
                   {c.name}
                 </button>
@@ -114,11 +114,11 @@ export default function NewCreditForm({ base, cfg, creditRecords, onCancel, onCr
 
         <div className="grid grid-cols-2 gap-3 mb-4">
           <div>
-            <label className="block text-xs font-medium uppercase text-gray-500 dark:text-gray-400 mb-1">Exercice</label>
+            <label className="block text-sm font-medium uppercase text-gray-500 dark:text-gray-400 mb-1">Exercice</label>
             <input type="number" value={exercice} onChange={(e) => setExercice(e.target.value)} className={`${inputClass} w-full`} />
           </div>
           <div>
-            <label className="block text-xs font-medium uppercase text-gray-500 dark:text-gray-400 mb-1">Type</label>
+            <label className="block text-sm font-medium uppercase text-gray-500 dark:text-gray-400 mb-1">Type</label>
             <select value={type} onChange={(e) => setType(e.target.value)} className={`${selectClass} w-full`} style={selectStyle}>
               <option value="">— Choisir —</option>
               {typeChoices.map((c) => (
@@ -131,21 +131,21 @@ export default function NewCreditForm({ base, cfg, creditRecords, onCancel, onCr
         </div>
 
         {duplicate && (
-          <div className="text-sm text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-900/30 rounded-md px-3 py-2 mb-3">
+          <div className="text-base text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-900/30 rounded-md px-3 py-2 mb-3">
             Un crédit existe déjà pour ce canal, cet exercice et ce type.
           </div>
         )}
-        {error && <div className="text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/30 rounded-md px-3 py-2 mb-3">{error}</div>}
+        {error && <div className="text-base text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-900/30 rounded-md px-3 py-2 mb-3">{error}</div>}
 
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onCancel} className="text-sm px-3 py-1.5 rounded-md border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-600">
+          <button type="button" onClick={onCancel} className="text-base px-3 py-1.5 rounded-md border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-600">
             Annuler
           </button>
           <button
             type="button"
             onClick={submit}
             disabled={!canSubmit}
-            className="text-sm px-3 py-1.5 rounded-md bg-blue-blue text-white hover:opacity-90 disabled:opacity-50"
+            className="text-base px-3 py-1.5 rounded-md bg-blue-blue text-white hover:opacity-90 disabled:opacity-50"
           >
             {saving ? "Création…" : "Créer"}
           </button>

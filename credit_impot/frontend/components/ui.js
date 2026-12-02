@@ -30,11 +30,11 @@ const ARROW =
   "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23888' stroke-width='1.5' fill='none'/%3E%3C/svg%3E\")";
 
 export const selectClass =
-  "appearance-none text-sm border border-gray-300 dark:border-gray-600 rounded-md pl-2 pr-7 py-1.5 bg-white dark:bg-gray-gray700 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-400";
+  "appearance-none text-base border border-gray-300 dark:border-gray-600 rounded-md pl-2 pr-7 py-1.5 bg-white dark:bg-gray-gray700 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-400";
 export const selectStyle = { backgroundImage: ARROW, backgroundRepeat: "no-repeat", backgroundPosition: "right 8px center" };
 
 export const inputClass =
-  "text-sm border border-gray-300 dark:border-gray-600 rounded-md px-2 py-1.5 bg-white dark:bg-gray-gray700 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-400 disabled:opacity-60";
+  "text-base border border-gray-300 dark:border-gray-600 rounded-md px-2 py-1.5 bg-white dark:bg-gray-gray700 text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-400 disabled:opacity-60";
 
 // Dropdown with checkboxes. options: [{ value, label }]; selected: Set of values (empty = all).
 export function MultiSelectFilter({ label, options, selected, onChange }) {
@@ -73,17 +73,17 @@ export function MultiSelectFilter({ label, options, selected, onChange }) {
           {selected.size > 0 && (
             <button
               type="button"
-              className="w-full text-left px-3 py-1 text-xs text-blue-600 dark:text-blue-300 hover:underline"
+              className="w-full text-left px-3 py-1 text-sm text-blue-600 dark:text-blue-300 hover:underline"
               onClick={() => onChange(new Set())}
             >
               Tout effacer
             </button>
           )}
-          {options.length === 0 && <div className="px-3 py-1.5 text-sm text-gray-400">Aucune valeur</div>}
+          {options.length === 0 && <div className="px-3 py-1.5 text-base text-gray-400">Aucune valeur</div>}
           {options.map((o) => (
             <label
               key={o.value}
-              className="flex items-center gap-2 px-3 py-1.5 text-sm cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-100"
+              className="flex items-center gap-2 px-3 py-1.5 text-base cursor-pointer hover:bg-gray-100 dark:hover:bg-gray-600 text-gray-800 dark:text-gray-100"
             >
               <input type="checkbox" checked={selected.has(o.value)} onChange={() => toggle(o.value)} />
               <span className="truncate">{o.label}</span>
@@ -103,7 +103,7 @@ export function Message({ tone = "yellow", title, children }) {
   return (
     <div className={`border rounded-lg p-4 ${tones[tone]}`}>
       {title && <div className="font-semibold mb-1">{title}</div>}
-      <div className="text-sm">{children}</div>
+      <div className="text-base">{children}</div>
     </div>
   );
 }

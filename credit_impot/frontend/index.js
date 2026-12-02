@@ -59,7 +59,44 @@ function buildCustomProperties(base, current) {
     field("ciEtapeField", "Crédit : Étape", creditsTable, ["Étape"]),
     field("ciDemandeField", "Crédit : Crédit demandé", creditsTable, ["Crédit demandé"]),
     field("ciAccepteField", "Crédit : Crédit accepté", creditsTable, ["Crédit accepté"]),
-    field("ciNotesField", "Crédit : Notes", creditsTable, ["Notes"]),
+    field("ciNotesField", "Crédit : Journal (Notes - échanges SODEC)", creditsTable, ["Notes"]),
+    field("ciDateTravauxField", "Crédit : Date premier travaux production", creditsTable, ["Date premier travaux production"]),
+    // Dossier
+    field("ciLienDbField", "Crédit : Lien DB vers le projet", creditsTable, ["Lien DB vers le projet"]),
+    field("ciLienGabaritsField", "Crédit : Lien vers gabarits CI", creditsTable, ["Lien vers gabarits CI"]),
+    field("ciCertificatField", "Crédit : Certificat (PDF)", creditsTable, ["Certificat"]),
+    field("ciInfoFinField", "Crédit : Collecte information financière", creditsTable, ["Collecte information financière"]),
+    field("ciDateDepotField", "Crédit : Date dépôt du dossier à la SODEC", creditsTable, ["Date dépôt du dossier à la SODEC"]),
+    field("ciNoDossierField", "Crédit : # dossier SODEC", creditsTable, ["# dossier SODEC"]),
+    // Checklist
+    field("ciChkContratField", "Checklist : Contrat production obtenu", creditsTable, ["Contrat production obtenu"]),
+    field("ciChkBudgetField", "Checklist : Budget type complété", creditsTable, ["Budget type complété"]),
+    field("ciChkVentilationField", "Checklist : Ventilation complétée", creditsTable, ["Ventilation complétée"]),
+    field("ciChkStructureField", "Checklist : Structure financière complétée", creditsTable, ["Structure financière complétée"]),
+    field("ciChkDeclarationField", "Checklist : Déclaration du demandeur", creditsTable, ["Déclaration du demandeur"]),
+    // Per-type fields (colored columns of the TEMPLATE_CI sheet)
+    field("ciDateParutionField", "Enregistrement : Date de commercialisation (lookup date_parution)", creditsTable, ["date_parution"]),
+    field("ciDureeField", "Enregistrement : Durée totale en minutes", creditsTable, ["Durée totale en minutes"]),
+    field("ciCommercialisationField", "Enregistrement : Commercialisation physique / numérique", creditsTable, ["Commercialisation"]),
+    field("ciDateBmAlbumField", "Enregistrement : Date BM album", creditsTable, ["Date BM album"]),
+    field("ciChkPochetteField", "Checklist enr. : Pochette numérique avec crédits", creditsTable, ["Pochette numérique avec crédits"]),
+    field("ciChkLicencesField", "Checklist enr. : Licences de reproductions déposées", creditsTable, ["Licences de reproductions déposées"]),
+    field("ciDateBm1erClipField", "Vidéoclip : Date BM 1er clip", creditsTable, ["Date BM 1er clip"]),
+    field("ciDateBmClipField", "Vidéoclip : Date BM clip", creditsTable, ["Date BM clip"]),
+    field("ciChkPanoramaField", "Checklist clip : Preuve de commercialisation (PANORAMA)", creditsTable, ["Preuve de commercialisation (PANORAMA)"]),
+    field("ciChkHyperlienField", "Checklist clip : Hyperlien copie du clip", creditsTable, ["Hyperlien copie du clip"]),
+    field("ciNbRepresentationsField", "Spectacle : # de représentations", creditsTable, ["# de représentations"]),
+    field("ciDatePremiereField", "Spectacle : Date première présentation devant public", creditsTable, ["Date première présentation devant public"]),
+    field("ciDateDebutPhaseField", "Spectacle : Date début de la phase", creditsTable, ["Date début de la phase"]),
+    field("ciDateFinPhaseField", "Spectacle : Date fin de la phase", creditsTable, ["Date fin de la phase"]),
+    field("ciChkContratsDiffField", "Checklist spectacle : Contrats de diffusion / location de salle", creditsTable, ["Contrats de diffusion / location de salle"]),
+    field("ciChkCalendrierField", "Checklist spectacle : Calendrier final", creditsTable, ["Calendrier final"]),
+    field("ciChkHistoriqueField", "Checklist spectacle : Historique et description du projet", creditsTable, ["Historique et description du projet"]),
+    field("ciChkPiecesField", "Checklist spectacle : Liste des pièces interprétées", creditsTable, ["Liste des pièces interprétées"]),
+    field("ciChkPromoField", "Checklist spectacle : Matériel promotionnel avec logos", creditsTable, ["Matériel promotionnel avec logos"]),
+    // Personnel clé: lookups of the canal's team, one per kind of project
+    field("ciEquipeEnrField", "Personnel clé : équipe enregistrement (lookup)", creditsTable, ["equipe_enregistrements", "equipe_enregistrement"]),
+    field("ciEquipeSpecField", "Personnel clé : équipe spectacle (lookup)", creditsTable, ["equipe_spectacle"]),
 
     // Canaux (new record picker)
     { key: "canauxTable", label: "Table des Canaux", type: "table", defaultValue: canauxTable || undefined },
@@ -124,7 +161,7 @@ function CreditsApp({ cfg }) {
     if (!selected) {
       return (
         <div className="p-6 text-gray-600 dark:text-gray-300">
-          <button type="button" onClick={() => setSelectedId(null)} className="text-sm text-blue-600 dark:text-blue-300 hover:underline mb-3">
+          <button type="button" onClick={() => setSelectedId(null)} className="text-base text-blue-600 dark:text-blue-300 hover:underline mb-3">
             ← Retour à la liste
           </button>
           <div>Chargement de la fiche… (si elle n’apparaît pas, la recherche de la page la masque peut-être)</div>

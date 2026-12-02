@@ -166,7 +166,7 @@ export default function CreditList({ base, records, cfg, createBlocker, onOpen, 
             type="button"
             onClick={handleExport}
             disabled={exporting || visible.length === 0}
-            className="flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-gray700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-50"
+            className="flex items-center gap-1.5 text-base px-3 py-1.5 rounded-md border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-gray700 text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-600 disabled:opacity-50"
           >
             <DownloadSimpleIcon size={16} /> {exporting ? "Export…" : "Excel"}
           </button>
@@ -175,7 +175,7 @@ export default function CreditList({ base, records, cfg, createBlocker, onOpen, 
             onClick={onNew}
             disabled={!!createBlocker}
             title={createBlocker || "Créer un crédit d’impôt"}
-            className="flex items-center gap-1.5 text-sm px-3 py-1.5 rounded-md bg-blue-blue text-white hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
+            className="flex items-center gap-1.5 text-base px-3 py-1.5 rounded-md bg-blue-blue text-white hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <PlusIcon size={16} weight="bold" /> Nouveau crédit
           </button>
@@ -183,7 +183,7 @@ export default function CreditList({ base, records, cfg, createBlocker, onOpen, 
       </div>
 
       {createBlocker && (
-        <div className="text-sm text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-900/30 rounded-md px-3 py-2 mb-4">
+        <div className="text-base text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-900/30 rounded-md px-3 py-2 mb-4">
           Bouton « Nouveau crédit » désactivé : {createBlocker}
         </div>
       )}
@@ -208,17 +208,17 @@ export default function CreditList({ base, records, cfg, createBlocker, onOpen, 
         </select>
         <MultiSelectFilter label="Étape" options={etapeOptions} selected={fEtape} onChange={setFEtape} />
         {hasFilters ? (
-          <button type="button" onClick={clearFilters} className="text-sm text-blue-600 dark:text-blue-300 hover:underline ml-1">
+          <button type="button" onClick={clearFilters} className="text-base text-blue-600 dark:text-blue-300 hover:underline ml-1">
             Effacer les filtres
           </button>
         ) : null}
-        <span className="text-sm text-gray-500 dark:text-gray-400 ml-auto">
+        <span className="text-base text-gray-500 dark:text-gray-400 ml-auto">
           {visible.length} / {rows.length} lignes
         </span>
       </div>
 
       <div className="overflow-x-auto bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600">
-        <table className="w-full text-sm table-fixed min-w-[1000px]">
+        <table className="w-full text-base table-fixed min-w-[1000px]">
           <thead>
             <tr className="bg-gray-50 dark:bg-gray-gray800 border-b border-gray-200 dark:border-gray-600">
               {COLUMNS.map((c) => (
