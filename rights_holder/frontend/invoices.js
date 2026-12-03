@@ -4,30 +4,41 @@
 // Each État dated in the period with a positive solde (Solde soumis) owes every payable
 // ayant-droit of its canal: solde × part / sum of the payable parts (= the report's
 // Total dû). One facture per Organisme × period, one Dépense line per État (compte
-// 5201, or 5202 for a canal whose code is -SD). The facture is linked to its États
+// compteAyant, e.g. 5201, unless the canal's code_canal is a key of comptesParCodeJson,
+// e.g. {"-SD":"5202"}). The facture is linked to its États
 // (État « Factures » field): an État is invoiced for an Organisme once one of its
 // linked factures belongs to that Organisme.
 import { linkedIds, parseIsoParts, isoFromParts } from "./canalPeriod";
 
+// comptesParCodeJson: {"code_canal": "numero_compte", …}, e.g. {"-SD":"5202","-QC":"5203"}.
+// Returns [{ code, numero }] (codes trimmed); on invalid JSON, [] with an `error` property.
+export function parseComptesParCode(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return [];
+  try {
+    const obj = JSON.parse(text);
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("objet attendu");
+    return Object.entries(obj)
+      .map(([code, numero]) => ({ code: code.trim(), numero: String(numero ?? "").trim() }))
+      .filter((e) => e.code && e.numero);
+  } catch (e) {
+    return Object.assign([], { error: e.message });
+  }
+}
+
 export const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
-// Factures of a period are recognised by their number: "AD-2026-H2-…" / "AD-2026-07-…".
-export const periodPrefix = (period) => `AD-${period.key}-`;
+// Numéro de facture = "{no} - {Organisme} - {period.key}", e.g. "1234 - Artiste Inc. - 2026-H1",
+// where {no} is the Factures autonumber. It only exists once the record is created, so the
+// facture is created with PENDING_NO in its place and the number is completed afterwards.
+export const PENDING_NO = "…";
+export const invoiceNumero = (period, nom, no = PENDING_NO) => `${no} - ${String(nom || "").trim() || "Ayant-droit"} - ${period.key}`;
+export const isPendingNumero = (numero) => numero.startsWith(`${PENDING_NO} - `);
+export const completeNumero = (numero, no) => `${no}${numero.slice(PENDING_NO.length)}`;
 
-const slug = (s) => String(s || "")
-  .normalize("NFD").replace(/[̀-ͯ]/g, "")
-  .replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "")
-  .toUpperCase()
-  .slice(0, 24);
-
-// Unique among `taken` (a second facture for the same Organisme and period gets "-2").
-export function invoiceNumero(period, nom, taken) {
-  const base = `${periodPrefix(period)}${slug(nom) || "AYANT"}`;
-  let n = base;
-  for (let i = 2; taken.has(n); i++) n = `${base}-${i}`;
-  taken.add(n);
-  return n;
-}
+// Factures of a period: "… - 2026-H1" (current format) or "AD-2026-H1-…" (older ones).
+export const isPeriodNumero = (numero, period) =>
+  numero.endsWith(` - ${period.key}`) || numero.startsWith(`AD-${period.key}-`);
 
 export function todayIso() {
   const d = new Date();
@@ -67,7 +78,7 @@ export function ayantsByCanal(ayantsRecords, cfg) {
 }
 
 // What each Organisme is owed from the period's États not yet invoiced to it.
-//   candidates  [{ orgId, nom, lines: [{ etatId, etatDate, canalId, canalName, sd, solde, part, montant }], total }]
+//   candidates  [{ orgId, nom, lines: [{ etatId, etatDate, canalId, canalName, code, solde, part, montant }], total }]
 //   unlinked    ayants-droits whose name isn't an Organisme link (can't be invoiced)
 export function buildCandidates({ cfg, period, etatsRecords, ayants, canalById, orgByFactureId }) {
   const byOrg = new Map();
@@ -79,7 +90,7 @@ export function buildCandidates({ cfg, period, etatsRecords, ayants, canalById, 
     if (solde <= 0.005) continue;
     const canalId = linkedIds(etat, cfg.etatsCanalLinkField)[0];
     if (!canalId) continue;
-    const canal = canalById.get(canalId) || { name: "?", sd: false };
+    const canal = canalById.get(canalId) || { name: "?", code: null };
     const payables = (ayants.get(canalId) || []).filter((a) => !a.nonPayable && a.part > 0);
     const payablePart = payables.reduce((s, a) => s + a.part, 0);
     if (payablePart <= 0) continue;
@@ -93,7 +104,7 @@ export function buildCandidates({ cfg, period, etatsRecords, ayants, canalById, 
       if (montant <= 0) continue;
       if (!byOrg.has(a.orgId)) byOrg.set(a.orgId, { orgId: a.orgId, nom: a.nom, lines: [], total: 0 });
       const org = byOrg.get(a.orgId);
-      org.lines.push({ etatId: etat.id, etatDate: date, canalId, canalName: canal.name, sd: canal.sd, solde, part: a.part, montant });
+      org.lines.push({ etatId: etat.id, etatDate: date, canalId, canalName: canal.name, code: canal.code, solde, part: a.part, montant });
       org.total = round2(org.total + montant);
     }
   }
@@ -104,12 +115,13 @@ export function buildCandidates({ cfg, period, etatsRecords, ayants, canalById, 
 }
 
 // Fields of a new facture.
-export function factureFields({ cfg, numero, candidate, date }) {
+export function factureFields({ cfg, numero, candidate, date, contactId }) {
   const f = {};
   const set = (field, value) => { if (field && !field.isComputed) f[field.id] = value; };
   set(cfg.facturesNumeroField, numero);
   set(cfg.facturesOrganismeField, [{ id: candidate.orgId }]);
   set(cfg.facturesDateField, date);
+  if (contactId) set(cfg.facturesContactsField, [{ id: contactId }]);
   if (cfg.statutCreeValue) set(cfg.facturesStatutField, { name: cfg.statutCreeValue });
   // Always "Dépenses" (an ayant-droit invoice is an expense), even if the setting is blank.
   set(cfg.facturesCategorieField, { name: (cfg.facturesCategorieValue || "").trim() || "Dépenses" });
@@ -117,7 +129,19 @@ export function factureFields({ cfg, numero, candidate, date }) {
 }
 
 // Fields of one Dépense line of a facture (one per État).
-export function ligneFields({ cfg, candidate, line, factureId, compteId, date }) {
+// « Taxes applicables » choice of an ayant-droit's lines, from the tax numbers on its
+// Organisme record: TPS + TVQ → "TPS/TVQ", TPS only → "TPS", none → "N/A". The line's
+// TPS / TVQ formulas compute the amounts from it. null = leave the field empty (setting off,
+// or the choice doesn't exist in the select).
+export function taxesChoice(cfg, noTps, noTvq) {
+  const field = cfg.depensesTaxesField;
+  if (!field || field.isComputed) return null;
+  const name = (noTps && noTvq ? cfg.taxesTpsTvqValue : noTps ? cfg.taxesTpsValue : cfg.taxesAucuneValue || "").trim();
+  const choices = field.config?.options?.choices || [];
+  return name && choices.some((c) => c.name === name) ? name : null;
+}
+
+export function ligneFields({ cfg, candidate, line, factureId, compteId, date, taxes }) {
   const f = {};
   const set = (field, value) => { if (field && !field.isComputed) f[field.id] = value; };
   set(cfg.depensesCanalLinkField, [{ id: line.canalId }]);
@@ -125,6 +149,7 @@ export function ligneFields({ cfg, candidate, line, factureId, compteId, date })
   set(cfg.depensesMontantField, round2(line.montant));
   set(cfg.depensesDateWriteField, date);
   set(cfg.depensesFactureLinkField, [{ id: factureId }]);
+  if (taxes) set(cfg.depensesTaxesField, { name: taxes });
   set(cfg.depensesNotesField, `Ayant-droit ${candidate.nom} — état de compte du ${line.etatDate}`);
   return f;
 }

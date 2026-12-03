@@ -9,11 +9,11 @@ import { FieldType } from "@airtable/blocks/interface/models";
 import { pdf } from "@react-pdf/renderer";
 import {
   MONTHS_FR, buildPeriod, defaultPeriodSelection, linkedIds,
-  useComptes, compteIdByCode, compteIdsByPattern,
+  useComptes, compteIdByCode,
 } from "./canalPeriod";
 import {
   buildCandidates, ayantsByCanal, firstLinkedId, etatDate,
-  factureFields, ligneFields, invoiceNumero, periodPrefix, todayIso, round2,
+  factureFields, ligneFields, invoiceNumero, isPendingNumero, completeNumero, isPeriodNumero, todayIso, round2, parseComptesParCode, taxesChoice,
 } from "./invoices";
 import { InvoicePdf } from "./invoicePdf";
 import "./style.css";
@@ -28,13 +28,16 @@ const fmtCurrency = (v) =>
     ? "—"
     : `${Number(v).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} $`;
 const fmtPct = (v) => `${((Number(v) || 0) * 100).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} %`;
-const safeFileName = (s) => String(s).replace(/[^a-zA-Z0-9_-]+/g, "_");
+// Keeps accents and spaces; only drops characters forbidden in file names (Windows / macOS).
+const safeFileName = (s) => String(s).replace(/[\\/:*?"<>|]+/g, "_").replace(/\s+/g, " ").trim();
 
 // --- Custom properties ---
 
 // Field pickers bind to the table chosen in the settings (`current`), else to a guess
 // by name. defaultValue is only set when a field is found (undefined breaks the SDK).
-const TABLE_KEYS = ["canauxTable", "depensesTable", "ayantsTable", "etatsTable", "comptesTable", "facturesTable"];
+// Enum value of contactsFilterValue meaning "no filter".
+const ALL_CONTACTS = "__all__";
+const TABLE_KEYS = ["canauxTable", "depensesTable", "ayantsTable", "etatsTable", "comptesTable", "facturesTable", "contactsTable", "organismesTable"];
 
 function getCustomProperties(base, current = {}) {
   const tables = base.tables;
@@ -63,6 +66,16 @@ function getCustomProperties(base, current = {}) {
   const etatsTable = current.etatsTable || etatsGuess;
   const comptesTable = current.comptesTable || comptesGuess;
   const facturesTable = current.facturesTable || facturesGuess;
+  // Contacts: the table linked by the Factures « Contacts » field, else a table named like it.
+  const contactsLinkGuess = fld(facturesTable, "Contacts", "Contact");
+  const contactsGuess = tables.find((t) => t.id === contactsLinkGuess?.config?.options?.linkedTableId)
+    || exact("contacts") || findTable("contact");
+  const contactsTable = current.contactsTable || contactsGuess;
+  // Organismes: the table linked by the Factures « Organismes » field (tax numbers, bank details).
+  const orgLinkGuess = fld(facturesTable, "Organismes", "Organisme");
+  const organismesGuess = tables.find((t) => t.id === orgLinkGuess?.config?.options?.linkedTableId)
+    || exact("organismes") || findTable("organisme");
+  const organismesTable = current.organismesTable || organismesGuess;
   const tableProp = (key, label, guess) => {
     const p = { key, label, type: "table" };
     if (guess) p.defaultValue = guess;
@@ -78,7 +91,20 @@ function getCustomProperties(base, current = {}) {
     return p;
   }
   const text = (key, label, defaultValue = "") => ({ key, label, type: "string", defaultValue });
+  // Filter value: a dropdown of the choices when the filter field is a select, else free text.
+  const contactsFilterValueProp = (filterField) => {
+    const choices = filterField?.config?.options?.choices;
+    const label = "Filtre des contacts — valeur à garder";
+    if (!Array.isArray(choices)) {
+      return text("contactsFilterValue", `${label} (plusieurs : séparées par des virgules, vide = tous)`, "Équipe 7e Ciel");
+    }
+    const possibleValues = [{ value: ALL_CONTACTS, label: "(Tous les contacts)" },
+      ...choices.map((c) => ({ value: c.name, label: c.name }))];
+    const def = choices.find((c) => normKey(c.name) === normKey("Équipe 7e Ciel"));
+    return { key: "contactsFilterValue", label, type: "enum", possibleValues, defaultValue: def ? def.name : ALL_CONTACTS };
+  };
 
+  // A field property without a table crashes the SDK ("reading 'id'"): drop it instead.
   return [
     // --- États de compte (périodes clôturées) ---
     tableProp("etatsTable", "Table des États de compte", etatsGuess),
@@ -97,12 +123,20 @@ function getCustomProperties(base, current = {}) {
     // --- Canaux ---
     tableProp("canauxTable", "Table des Canaux", canauxGuess),
     field("canalCodeField", "Champ code du canal (Canaux) — ex. code_canal", canauxTable, "code_canal"),
-    text("codeSDValue", "Code canal qui utilise le compte SD (ex. -SD)", "-SD"),
+    field("canauxProducteurField", "Lien Producteur (Canaux) — détermine le client du PDF", canauxTable, "Producteur"),
+    text("clientPrioritaireMotCle", "Client — un producteur dont le nom contient… (prioritaire)", "7ième Ciel"),
+    text("clientPrioritaire", "Client — …donne cet organisme (nom exact dans Organismes)", "Disques 7ième Ciel"),
+    text("clientDefaut", "Client — sinon, cet organisme (nom exact dans Organismes)", "117 Records"),
 
     // --- Factures ---
     tableProp("facturesTable", "Table des Factures", facturesGuess),
-    field("facturesNumeroField", "Champ Numéro de facture (Factures)", facturesTable, "Numéro de facture"),
+    field("facturesNumeroField", "Champ Numéro de facture (Factures) — reçoit « no - Organisme - période »", facturesTable, "Numéro de facture"),
+    field("facturesNoField", "Champ no automatique (Factures, autonumber)", facturesTable, "no"),
     field("facturesOrganismeField", "Lien Organismes (Factures)", facturesTable, "Organismes"),
+    field("facturesContactsField", "Lien Contacts (Factures) — reçoit le contact choisi en haut", facturesTable, "Contacts", "Contact"),
+    tableProp("contactsTable", "Table des Contacts (liée par le champ Contacts)", contactsGuess),
+    field("contactsFilterField", "Filtre des contacts — champ (Contacts, optionnel)", contactsTable, "Catégorie de contact"),
+    contactsFilterValueProp(current.contactsFilterField || fld(contactsTable, "Catégorie de contact")),
     field("facturesDateField", "Champ Date de la facture (Factures)", facturesTable, "Date de la facture"),
     field("facturesTotalField", "Champ Total (Factures, rollup des lignes)", facturesTable, "Total net"),
     selectField("facturesStatutField", "Champ Statut (Factures, single select)", facturesTable, "Statut"),
@@ -122,18 +156,29 @@ function getCustomProperties(base, current = {}) {
     field("depensesDateWriteField", "Champ Date de facture (Dépenses) — date du jour écrite sur les lignes", depensesTable, "Date de facture"),
     field("depensesFactureLinkField", "Lien Factures (Dépenses)", depensesTable, "Factures"),
     field("depensesNotesField", "Champ Notes (Dépenses, optionnel)", depensesTable, "Notes"),
+    selectField("depensesTaxesField", "Champ Taxes applicables (Dépenses, single select) — rempli selon les nos de taxes de l'organisme", depensesTable, "Taxes applicables"),
+    text("taxesTpsTvqValue", "Taxes applicables — organisme avec no TPS et TVQ", "TPS/TVQ"),
+    text("taxesTpsValue", "Taxes applicables — organisme avec no TPS seulement", "TPS"),
+    text("taxesAucuneValue", "Taxes applicables — organisme sans no de taxes", "N/A"),
+    field("depensesTpsField", "Champ TPS (Dépenses, montant déjà calculé, pour le PDF)", depensesTable, "TPS"),
+    field("depensesTvqField", "Champ TVQ (Dépenses, montant déjà calculé, pour le PDF)", depensesTable, "TVQ"),
+
+    // --- Organismes (fiche de l'ayant-droit, pour le PDF) ---
+    tableProp("organismesTable", "Table des Organismes (liée par le champ Organismes des Factures)", organismesGuess),
+    field("orgAdresseField", "Champ Adresse (Organismes) — adresse du client", organismesTable, "Adresse"),
+    field("orgTpsField", "Champ no de TPS (Organismes)", organismesTable, "TPS"),
+    field("orgTvqField", "Champ no de TVQ (Organismes)", organismesTable, "TVQ"),
+    field("orgInstitutionField", "Champ Institution (Organismes)", organismesTable, "Institution"),
+    field("orgTransitField", "Champ Transit (Organismes)", organismesTable, "Transit"),
+    field("orgCompteField", "Champ Numéro bancaire (Organismes)", organismesTable, "Numéro bancaire"),
 
     // --- Comptes ---
     tableProp("comptesTable", "Table des Comptes", comptesGuess),
     field("comptesNumeroField", "Champ numero_compte (Comptes)", comptesTable, "numero_compte"),
-    text("compteAyant", "No de compte des factures d'ayants-droits", "5201"),
-    text("compteAyantSD", "No de compte des factures d'ayants-droits (canal SD)", "5202"),
-    text("paiementsComptes", "Comptes de paiement d'artist_report (même valeur, ex. 52xx) — vérification seulement", ""),
+    text("compteAyant", "No de compte des factures d'ayants-droits (par défaut)", "5201"),
+    text("comptesParCodeJson", "Comptes par code canal (JSON code → no de compte, ex. {\"-SD\":\"5202\"})", '{"-SD":"5202"}'),
 
-    // --- PDF ---
-    text("emetteurNom", "PDF — nom de l'émetteur (ex. le label)", ""),
-    text("emetteurAdresse", "PDF — adresse de l'émetteur", ""),
-  ];
+  ].filter((p) => p.type !== "field" || p.table);
 }
 
 const REQUIRED = [
@@ -143,7 +188,9 @@ const REQUIRED = [
   ["ayantsTable", "Table des Ayants-droits"], ["ayantsCanalLinkField", "Lien Canal (Ayants-droits)"],
   ["ayantsNomField", "Lien Organismes (Ayants-droits)"], ["ayantsPartField", "Part % (Ayants-droits)"],
   ["canauxTable", "Table des Canaux"],
-  ["facturesTable", "Table des Factures"], ["facturesNumeroField", "Numéro de facture (Factures)"],
+  ["facturesContactsField", "Lien Contacts (Factures)"], ["contactsTable", "Table des Contacts"],
+  ["organismesTable", "Table des Organismes"], ["facturesTable", "Table des Factures"], ["facturesNumeroField", "Numéro de facture (Factures)"],
+  ["facturesNoField", "no automatique (Factures)"],
   ["facturesOrganismeField", "Lien Organismes (Factures)"], ["facturesCategorieField", "Catégorie de factures (Factures)"],
   ["depensesTable", "Table des Dépenses"], ["depensesCanalLinkField", "Lien Canal (Dépenses)"],
   ["depensesCategorieField", "Lien Comptes (Dépenses)"], ["depensesMontantField", "Montant (Dépenses)"],
@@ -271,6 +318,16 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Lower-case, accent-free, trimmed: used to compare names typed in a setting.
+const normKey = (v) => String(v ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+// Names held by a cell: linked records / multi-selects / lookups → each name, else the cell as text.
+function cellNames(rec, field) {
+  const v = rec.getCellValue(field);
+  const nameOf = (x) => (x && typeof x === "object" ? x.name ?? nameOf(x.value) : String(x ?? ""));
+  if (Array.isArray(v)) return v.map(nameOf);
+  if (v && typeof v === "object" && "name" in v) return [v.name];
+  return [rec.getCellValueAsString(field)];
+}
 const str = (rec, field) => (rec && field ? rec.getCellValueAsString(field) : "");
 const num = (rec, field) => (rec && field ? Number(rec.getCellValue(field)) || 0 : 0);
 
@@ -333,7 +390,7 @@ function CreateModal({ period, candidates, unlinked, warnings, onCancel, onCreat
                   <tbody>
                     {c.lines.map((l) => (
                       <tr key={l.etatId} className="text-gray-gray600 dark:text-gray-gray300">
-                        <td className="pl-10 py-1">{l.canalName}{l.sd ? " (SD)" : ""}</td>
+                        <td className="pl-10 py-1">{l.canalName}{l.code ? ` (${l.code})` : ""}</td>
                         <td>État du {l.etatDate}</td>
                         <td className="text-right">{fmtCurrency(l.solde)} × {fmtPct(l.part)}</td>
                         <td className="text-right pr-3">{fmtCurrency(l.montant)}</td>
@@ -381,12 +438,14 @@ function CreateModal({ period, candidates, unlinked, warnings, onCancel, onCreat
 function RightsApp({ cfg }) {
   const {
     canauxTable, depensesTable, ayantsTable, etatsTable, facturesTable, comptesTable,
-    comptesNumeroField, canalCodeField, codeSDValue, compteAyant, compteAyantSD, paiementsComptes,
+    comptesNumeroField, canalCodeField, compteAyant, comptesParCodeJson,
     etatsCanalLinkField, etatsFacturesLinkField,
     depensesCanalLinkField, depensesCategorieField, depensesMontantField, depensesFactureLinkField,
     facturesNumeroField, facturesOrganismeField, facturesDateField, facturesTotalField,
     facturesStatutField, statutCreeValue, statutFactureValue, statutPayeValue, facturesAttachmentField,
-    facturesAdresseField, emetteurNom, emetteurAdresse,
+    facturesAdresseField, contactsTable, organismesTable,
+    depensesTpsField, depensesTvqField, facturesNoField, canauxProducteurField, orgAdresseField,
+    clientPrioritaireMotCle, clientPrioritaire, clientDefaut, orgTpsField, orgTvqField, orgInstitutionField, orgTransitField, orgCompteField, contactsFilterField, contactsFilterValue,
   } = cfg;
 
   const canauxRecords = useRecords(canauxTable);
@@ -394,6 +453,25 @@ function RightsApp({ cfg }) {
   const ayantsRecords = useRecords(ayantsTable);
   const etatsRecords = useRecords(etatsTable);
   const facturesRecords = useRecords(facturesTable);
+  const contactsRecords = useRecords(contactsTable);
+  const organismesRecords = useRecords(organismesTable);
+  const orgRecById = useMemo(() => new Map((organismesRecords || []).map((r) => [r.id, r])), [organismesRecords]);
+  // Contact written in the « Contacts » link of every created facture (required to create).
+  const [contactId, setContactId] = useState("");
+  // Optional filter: keep the contacts whose filter field (link, select, lookup or text) has one
+  // of the listed values, e.g. the members of « 7ie Ciel ». Accents / case ignored.
+  const contactFilter = useMemo(() => new Set(contactsFilterValue === ALL_CONTACTS ? []
+    // The whole value too, for a choice whose name contains a comma.
+    : [contactsFilterValue, ...String(contactsFilterValue || "").split(",")].map(normKey).filter(Boolean)),
+    [contactsFilterValue]);
+  const contactOptions = useMemo(() => (contactsRecords || [])
+    .filter((rec) => !contactsFilterField || contactFilter.size === 0
+      || cellNames(rec, contactsFilterField).some((n) => contactFilter.has(normKey(n))))
+    .map((rec) => ({ id: rec.id, name: String(rec.name || "").trim() }))
+    // Alphabetical (accents / case ignored, numbers in natural order); unnamed contacts last.
+    .sort((a, b) => (!a.name - !b.name) || a.name.localeCompare(b.name, "fr", { sensitivity: "base", numeric: true }))
+    .map((c) => ({ ...c, name: c.name || "(sans nom)" })), [contactsRecords, contactsFilterField, contactFilter]);
+  const contactMissing = !contactOptions.some((c) => c.id === contactId);
   const comptes = useComptes(comptesTable, comptesNumeroField, null);
 
   const [periodSel, setPeriodSel] = useState(defaultPeriodSelection);
@@ -404,14 +482,34 @@ function RightsApp({ cfg }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
 
-  const paiementCompteIds = useMemo(() => compteIdsByPattern(comptes, paiementsComptes), [comptes, paiementsComptes]);
   const compteId = useMemo(() => compteIdByCode(comptes, compteAyant), [comptes, compteAyant]);
-  const compteSDId = useMemo(() => compteIdByCode(comptes, compteAyantSD), [comptes, compteAyantSD]);
+  // code_canal → numero_compte overrides; a canal whose code is not listed uses compteAyant.
+  const comptesParCode = useMemo(() => parseComptesParCode(comptesParCodeJson), [comptesParCodeJson]);
+  const compteIdByCanalCode = useMemo(() => new Map(
+    comptesParCode.map(({ code, numero }) => [code, compteIdByCode(comptes, numero)]),
+  ), [comptesParCode, comptes]);
 
-  const canalById = useMemo(() => new Map((canauxRecords || []).map((rec) => [rec.id, {
-    name: rec.name,
-    sd: !!canalCodeField && !!codeSDValue && str(rec, canalCodeField).trim() === codeSDValue.trim(),
-  }])), [canauxRecords, canalCodeField, codeSDValue]);
+  const canalById = useMemo(() => new Map((canauxRecords || []).map((rec) => {
+    const code = canalCodeField ? str(rec, canalCodeField).trim() : "";
+    return [rec.id, {
+      name: rec.name,
+      code: compteIdByCanalCode.has(code) ? code : null,
+      producteurs: canauxProducteurField ? cellNames(rec, canauxProducteurField) : [],
+    }];
+  })), [canauxRecords, canalCodeField, compteIdByCanalCode, canauxProducteurField]);
+
+  // PDF client: the canaux' producteur. One whose name contains the priority keyword (e.g.
+  // « 7ième Ciel », also « 7ième Ciel/117 ») wins for the whole facture, else the default (117).
+  const orgRecByName = useMemo(() => new Map((organismesRecords || []).map((r) => [normKey(r.name), r])), [organismesRecords]);
+  const clientOf = (canalIds) => {
+    const motCle = normKey(clientPrioritaireMotCle);
+    const prioritaire = !!motCle && canalIds.some((id) =>
+      (canalById.get(id)?.producteurs || []).some((n) => normKey(n).includes(motCle)));
+    const nom = String((prioritaire ? clientPrioritaire : clientDefaut) || "").trim();
+    if (!nom) return null;
+    const rec = orgRecByName.get(normKey(nom));
+    return { nom: rec ? rec.name : nom, adresse: rec ? str(rec, orgAdresseField).trim() : "" };
+  };
   const ayants = useMemo(() => ayantsByCanal(ayantsRecords, cfg), [ayantsRecords, cfg]);
   const orgByFactureId = useMemo(
     () => new Map((facturesRecords || []).map((rec) => [rec.id, firstLinkedId(rec, facturesOrganismeField)])),
@@ -443,11 +541,10 @@ function RightsApp({ cfg }) {
     return m;
   }, [etatsRecords, etatsFacturesLinkField]);
 
-  // Factures of the period, recognised by their number prefix.
+  // Factures of the period, recognised by their number.
   const rows = useMemo(() => {
-    const prefix = periodPrefix(period);
     return (facturesRecords || [])
-      .filter((rec) => str(rec, facturesNumeroField).startsWith(prefix))
+      .filter((rec) => isPeriodNumero(str(rec, facturesNumeroField), period))
       .map((rec) => {
         const lines = linesByFacture.get(rec.id) || [];
         const statut = str(rec, facturesStatutField);
@@ -473,6 +570,28 @@ function RightsApp({ cfg }) {
     facturesTotalField, facturesOrganismeField, facturesDateField, facturesAttachmentField,
     depensesMontantField, depensesCanalLinkField, statutCreeValue]);
 
+  // Complete the Numéro de facture of the factures just created ("… - Org - 2026-H1") once
+  // Airtable has given them their autonumber. Also fixes any left pending by a closed tab.
+  // One attempt per facture and session (an error is shown, not retried in a loop).
+  const completing = useRef(new Set());
+  useEffect(() => {
+    const updates = (facturesRecords || [])
+      .filter((rec) => !completing.current.has(rec.id))
+      .map((rec) => ({ rec, numero: str(rec, facturesNumeroField), no: str(rec, facturesNoField).trim() }))
+      .filter((x) => x.no && isPendingNumero(x.numero))
+      .map(({ rec, numero, no }) => ({ id: rec.id, fields: { [facturesNumeroField.id]: completeNumero(numero, no) } }));
+    if (!updates.length) return;
+    if (typeof facturesTable.hasPermissionToUpdateRecords === "function" && !facturesTable.hasPermissionToUpdateRecords(updates)) return;
+    updates.forEach((u) => completing.current.add(u.id));
+    (async () => {
+      try {
+        for (let j = 0; j < updates.length; j += 50) await facturesTable.updateRecordsAsync(updates.slice(j, j + 50));
+      } catch (e) {
+        setMsg({ ok: false, text: `Numéro de facture non complété : ${e.message}` });
+      }
+    })();
+  }, [facturesRecords, facturesTable, facturesNumeroField, facturesNoField]);
+
   const totals = useMemo(() => {
     const du = rows.reduce((s, r) => s + r.total, 0);
     const impaye = rows.reduce((s, r) => s + (r.paye ? 0 : r.total), 0);
@@ -486,30 +605,45 @@ function RightsApp({ cfg }) {
   const createWarnings = useMemo(() => {
     const w = [];
     if (!compteId) w.push(`Compte ${compteAyant} introuvable dans la table Comptes : les lignes seront créées sans compte.`);
-    if (!compteSDId) w.push(`Compte ${compteAyantSD} (SD) introuvable dans la table Comptes.`);
-    const notPaiement = [compteId, compteSDId].filter((id) => id && !paiementCompteIds.has(id));
-    if (notPaiement.length) {
-      w.push(`Les comptes ${compteAyant} / ${compteAyantSD} ne sont pas dans « Comptes de paiement » : dans artist_report, ces factures ne réduiront pas le solde du canal, et le prochain état de compte contiendra encore ce montant (il serait facturé deux fois).`);
+    if (cfg.depensesTaxesField) {
+      const names = new Set((cfg.depensesTaxesField.config?.options?.choices || []).map((c) => c.name));
+      const absent = [cfg.taxesTpsTvqValue, cfg.taxesTpsValue, cfg.taxesAucuneValue].map((v) => (v || "").trim()).filter((v) => v && !names.has(v));
+      if (absent.length) w.push(`Taxes applicables : choix introuvable(s) ${absent.map((v) => `« ${v} »`).join(", ")}, ces lignes resteront sans taxes.`);
+    }
+    if (comptesParCode.error) w.push(`Comptes par code canal : JSON invalide (${comptesParCode.error}).`);
+    for (const { code, numero } of comptesParCode) {
+      if (!compteIdByCanalCode.get(code)) w.push(`Compte ${numero} (code canal ${code}) introuvable dans la table Comptes : ces lignes utiliseront le compte ${compteAyant}.`);
     }
     return w;
-  }, [compteId, compteSDId, compteAyant, compteAyantSD, paiementCompteIds]);
+  }, [cfg, compteId, compteAyant, comptesParCode, compteIdByCanalCode]);
+
+  // Tax numbers of an Organisme (its record) and the « Taxes applicables » choice they give.
+  const taxNumbers = (orgId) => {
+    const org = orgRecById.get(orgId);
+    return { noTps: str(org, orgTpsField).trim(), noTvq: str(org, orgTvqField).trim() };
+  };
+  const taxesOf = (orgId) => {
+    const { noTps, noTvq } = taxNumbers(orgId);
+    return taxesChoice(cfg, noTps, noTvq);
+  };
 
   const createInvoices = async (selected) => {
+    if (contactMissing) { setMsg({ ok: false, text: "Choisissez un contact avant de créer les factures." }); return; }
     setBusy(true);
     setMsg(null);
     try {
       const date = todayIso();
-      const taken = new Set((facturesRecords || []).map((rec) => str(rec, facturesNumeroField)));
       let nLines = 0;
       for (let i = 0; i < selected.length; i += 50) {
         const chunk = selected.slice(i, i + 50);
         const ids = await facturesTable.createRecordsAsync(chunk.map((candidate) => ({
-          fields: factureFields({ cfg, numero: invoiceNumero(period, candidate.nom, taken), candidate, date }),
+          fields: factureFields({ cfg, numero: invoiceNumero(period, candidate.nom), candidate, date, contactId }),
         })));
         const lignes = chunk.flatMap((candidate, k) => candidate.lines.map((line) => ({
           fields: ligneFields({
             cfg, candidate, line, factureId: ids[k], date,
-            compteId: line.sd ? compteSDId || compteId : compteId,
+            compteId: (line.code && compteIdByCanalCode.get(line.code)) || compteId,
+            taxes: taxesOf(candidate.orgId),
           }),
         })));
         for (let j = 0; j < lignes.length; j += 50) {
@@ -551,20 +685,35 @@ function RightsApp({ cfg }) {
         etatDate: etat ? etatDate(etat, cfg) : "",
         part: a ? a.part : null,
         montant: num(l, depensesMontantField),
+        // Taxes are already computed on each Dépense line: summed, never recomputed.
+        tps: depensesTpsField ? num(l, depensesTpsField) : 0,
+        tvq: depensesTvqField ? num(l, depensesTvqField) : 0,
       };
     }).sort((a, b) => a.canalName.localeCompare(b.canalName, "fr"));
+    const org = orgRecById.get(row.orgId);
+    const sousTotal = round2(lines.reduce((s, l) => s + l.montant, 0));
+    const tps = round2(lines.reduce((s, l) => s + l.tps, 0));
+    const tvq = round2(lines.reduce((s, l) => s + l.tvq, 0));
     return {
-      emetteurNom, emetteurAdresse,
       numero: row.numero,
       date: row.date || todayIso(),
       periodLabel: period.shortLabel,
       organisme: row.organisme,
-      adresse: str(row.rec, facturesAdresseField),
+      client: clientOf(row.canalIds),
+      adresse: str(row.rec, facturesAdresseField).trim() || str(org, orgAdresseField).trim(),
       lines,
-      total: round2(lines.reduce((s, l) => s + l.montant, 0)),
+      sousTotal, tps, tvq,
+      total: round2(sousTotal + tps + tvq),
+      ...taxNumbers(row.orgId),
+      banque: {
+        institution: str(org, orgInstitutionField).trim(),
+        transit: str(org, orgTransitField).trim(),
+        compte: str(org, orgCompteField).trim(),
+      },
     };
   };
-  const pdfName = (row) => `Facture_${safeFileName(row.organisme)}_${period.fileLabel}.pdf`;
+  // File name = the Numéro de facture, e.g. "1234 - Artiste Inc. - 2026-H1.pdf".
+  const pdfName = (row) => `${safeFileName(row.numero || `Facture ${row.organisme} ${period.fileLabel}`)}.pdf`;
 
   // Facturé: only moves forward from the creation status (never downgrades a paid one).
   const markFactured = async (list) => {
@@ -618,7 +767,22 @@ function RightsApp({ cfg }) {
     <div className="p-4 sm:p-6 min-h-screen bg-gray-gray50 dark:bg-gray-gray800 text-gray-gray700 dark:text-gray-gray100">
       <div className="flex items-center justify-between gap-4 flex-wrap mb-4">
         <h1 className="text-3xl font-display font-bold">Paiements aux ayants-droits</h1>
-        <div className="flex gap-2">
+        <div className="flex gap-2 items-center justify-end ml-auto">
+          <div className="relative w-64 shrink-0">
+            <select
+              value={contactId}
+              onChange={(e) => setContactId(e.target.value)}
+              className="w-full appearance-none bg-white dark:bg-gray-gray700 border border-gray-gray200
+                         dark:border-gray-gray600 rounded px-3 py-1.5 pr-8 text-base
+                         text-gray-gray700 dark:text-gray-gray100 truncate"
+            >
+              <option value="">Choisir un contact…</option>
+              {contactOptions.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <svg className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none text-gray-gray500" viewBox="0 0 20 20" fill="currentColor">
+              <path d="M5.5 7.5l4.5 4.5 4.5-4.5z" />
+            </svg>
+          </div>
           <button
             className="px-3 py-1.5 text-base rounded border border-gray-gray200 dark:border-gray-gray600 bg-white dark:bg-gray-gray700 disabled:opacity-50"
             onClick={() => downloadPdfs(selectedRows)}
@@ -629,7 +793,8 @@ function RightsApp({ cfg }) {
           <button
             className="px-3 py-1.5 text-base rounded bg-blue-blue text-white disabled:opacity-50"
             onClick={() => { setMsg(null); setShowCreate(true); }}
-            disabled={busy}
+            disabled={busy || contactMissing}
+            title={contactMissing ? "Choisissez un contact" : undefined}
           >
             Créer les factures…
           </button>
@@ -784,7 +949,8 @@ function App() {
   const getProps = useCallback((b) => getCustomProperties(b, valuesRef.current), [tableIds]);
   const { customPropertyValueByKey: cfg } = useCustomProperties(getProps);
   valuesRef.current = cfg || {};
-  const ids = TABLE_KEYS.map((k) => cfg?.[k]?.id || "").join(",");
+  // The contacts filter field is in the key too: its choices feed the filter value dropdown.
+  const ids = [...TABLE_KEYS, "contactsFilterField"].map((k) => cfg?.[k]?.id || "").join(",");
   useEffect(() => { if (ids !== tableIds) setTableIds(ids); }, [ids, tableIds]);
   const missing = REQUIRED.filter(([k]) => !cfg[k]).map(([, label]) => label);
   if (missing.length) return <ConfigPrompt missing={missing} />;
