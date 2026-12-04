@@ -1487,13 +1487,21 @@ const sharedKeyMessages = (shared) =>
 
 // Months of the period that already have a revenu on `compteId` for the canal in
 // Airtable. Supabase amounts are not proposed for those months, so saving again
-// can't create duplicates.
-function monthsWithSavedCompte({ revenusRecords, cfg, canalId, compteId, period }) {
+// can't create duplicates. When several grid columns share the compte (e.g. Believe
+// and Bandcamp both on 4051), a revenu only counts for the column whose label is in
+// its Notes (the grid writes it there); a revenu with empty Notes counts for all.
+function monthsWithSavedCompte({ revenusRecords, cfg, canalId, compteId, period, label = null, columns = [] }) {
   const set = new Set();
-  const { revenusCanalLinkField, revenusCategorieField, revenusDateField, revenusDateWriteField } = cfg;
+  const { revenusCanalLinkField, revenusCategorieField, revenusDateField, revenusDateWriteField, revenusNotesField } = cfg;
   if (!compteId || !revenusRecords || !canalId || !revenusCanalLinkField || !revenusCategorieField) return set;
+  const sharedCompte = !!label && !!revenusNotesField
+    && columns.some((c) => c.compteId === compteId && c.label !== label);
   for (const rec of revenusRecords) {
     if (!linksTo(rec, revenusCanalLinkField, canalId) || !linksTo(rec, revenusCategorieField, compteId)) continue;
+    if (sharedCompte) {
+      const notes = (rec.getCellValueAsString(revenusNotesField) || "").trim();
+      if (notes && notes !== label) continue;
+    }
     const d = readEntryDate(rec, [revenusDateField, revenusDateWriteField]);
     if (!isInPeriod(d, period)) continue;
     set.add(parseIsoParts(d).month);
@@ -1507,7 +1515,7 @@ function pendingGridInputs({ believe, shopify, bandcamp, propagande, revenusReco
   const add = (byMonth, label) => {
     const col = revenusChoices.find((c) => c.label === label);
     if (!byMonth || !col) return;
-    const saved = monthsWithSavedCompte({ revenusRecords, cfg, canalId, compteId: col.compteId, period });
+    const saved = monthsWithSavedCompte({ revenusRecords, cfg, canalId, compteId: col.compteId, period, label, columns: revenusChoices });
     for (const m of period.months) {
       const total = byMonth[m];
       if (!total || saved.has(m)) continue;
@@ -1930,22 +1938,22 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
   // Months of the period already saved on the Believe / Shopify compte: not pre-filled
   // again, to prevent creating duplicates if the user clicks Save again.
   const monthsWithExistingRoyalty = useMemo(
-    () => monthsWithSavedCompte({ revenusRecords, cfg, canalId: selectedCanalId, compteId: compteOfColumn(royaltiesColumn), period }),
+    () => monthsWithSavedCompte({ revenusRecords, cfg, canalId: selectedCanalId, compteId: compteOfColumn(royaltiesColumn), period, label: royaltiesColumn, columns: columnsConfig.revenus || [] }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [revenusRecords, cfg, selectedCanalId, columnsConfig, royaltiesColumn, period],
   );
   const monthsWithExistingShopify = useMemo(
-    () => monthsWithSavedCompte({ revenusRecords, cfg, canalId: selectedCanalId, compteId: compteOfColumn(SHOPIFY_COLUMN), period }),
+    () => monthsWithSavedCompte({ revenusRecords, cfg, canalId: selectedCanalId, compteId: compteOfColumn(SHOPIFY_COLUMN), period, label: SHOPIFY_COLUMN, columns: columnsConfig.revenus || [] }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [revenusRecords, cfg, selectedCanalId, columnsConfig, period],
   );
   const monthsWithExistingBandcamp = useMemo(
-    () => monthsWithSavedCompte({ revenusRecords, cfg, canalId: selectedCanalId, compteId: compteOfColumn(bandcampColumn), period }),
+    () => monthsWithSavedCompte({ revenusRecords, cfg, canalId: selectedCanalId, compteId: compteOfColumn(bandcampColumn), period, label: bandcampColumn, columns: columnsConfig.revenus || [] }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [revenusRecords, cfg, selectedCanalId, columnsConfig, bandcampColumn, period],
   );
   const monthsWithExistingPropagande = useMemo(
-    () => monthsWithSavedCompte({ revenusRecords, cfg, canalId: selectedCanalId, compteId: compteOfColumn(propagandeColumn), period }),
+    () => monthsWithSavedCompte({ revenusRecords, cfg, canalId: selectedCanalId, compteId: compteOfColumn(propagandeColumn), period, label: propagandeColumn, columns: columnsConfig.revenus || [] }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [revenusRecords, cfg, selectedCanalId, columnsConfig, propagandeColumn, period],
   );
