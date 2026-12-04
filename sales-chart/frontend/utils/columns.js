@@ -1,6 +1,6 @@
 // Column definitions for the events table and its CSV export, in display order.
 // `configKey` names the custom property gating the column: a field mapping for
-// data columns, or the `showWeeklyColumns` toggle for the weekly deltas
+// data columns, or the `showWeekSoldColumn` / `showWeekRevenueColumn` toggles for the weekly deltas
 // (computed from Supabase). A column whose property is empty/false is hidden.
 // `type` drives both the cell rendering and the CSV formatting:
 //   text | num | currency | select | pct | weekSold | weekRevenue
@@ -18,8 +18,8 @@ export const REP_COLUMNS = [
   { key: "colBilletsDispo", label: "Billets dispo", type: "num", configKey: "colBilletsDispo" },
   { key: "colTotalBilletsVendus", label: "Total vendus", type: "num", configKey: "colTotalBilletsVendus" },
   { key: "colTotalBilletsGratuits", label: "Total gratuits", type: "num", configKey: "colTotalBilletsGratuits", width: 110 },
-  { key: "weekSold", label: "Vendus (sem.)", type: "weekSold", configKey: "showWeeklyColumns", title: WEEK_TITLE },
-  { key: "weekRevenue", label: "Revenus (sem.)", type: "weekRevenue", configKey: "showWeeklyColumns", title: WEEK_TITLE },
+  { key: "weekSold", label: "Vendus (sem.)", type: "weekSold", configKey: "showWeekSoldColumn", title: WEEK_TITLE },
+  { key: "weekRevenue", label: "Revenus (sem.)", type: "weekRevenue", configKey: "showWeekRevenueColumn", title: WEEK_TITLE },
   { key: "colAssistance", label: "Assistance", type: "num", configKey: "colAssistance" },
   { key: "colTauxRemplissage", label: "Taux remplissage", csvLabel: "Taux remplissage (%)", type: "pct", configKey: "colTauxRemplissage" },
   { key: "colRevenus", label: "Revenus billetterie", type: "currency", configKey: "colRevenus", width: 150 },

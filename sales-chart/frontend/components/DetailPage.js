@@ -302,7 +302,12 @@ export function DetailPage({
         : null;
     // Compute aggregated capacity & revenuePotential for multi/all mode
     const activeReps = isAllMode ? filteredReps : filteredReps.filter((r) => selectedRepIds.has(r.id));
-    const totalCapacity = activeReps.reduce((sum, r) => sum + (r.capacity || 0), 0) || null;
+    // Events with no reported sales (e.g. festivals) are left out of the
+    // capacity so their seats don't flatten the chart's scale. If none has
+    // sales (or the column isn't mapped), every event counts as before.
+    const repsWithSales = activeReps.filter((r) => r.colTotalBilletsVendus != null);
+    const capacityReps = repsWithSales.length ? repsWithSales : activeReps;
+    const totalCapacity = capacityReps.reduce((sum, r) => sum + (r.capacity || 0), 0) || null;
     const totalRevenuePotential = activeReps.reduce((sum, r) => sum + (r.revenuePotential || 0), 0) || null;
 
     // Budget-target curve: a single convex (accelerating) ramp from 0 to the

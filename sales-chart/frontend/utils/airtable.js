@@ -314,10 +314,16 @@ export function getCustomProperties(base, selectedSpectaclesTableId, selectedRep
       shouldFieldBeAllowed: isCheckboxLikeField,
     },
     // Weekly sold/revenue columns come from Supabase snapshots, not a field,
-    // so they get an explicit toggle instead of a field mapping.
+    // so each gets an explicit toggle instead of a field mapping.
     {
-      key: "showWeeklyColumns",
-      label: "Afficher les colonnes Vendus (sem.) / Revenus (sem.)",
+      key: "showWeekSoldColumn",
+      label: "Afficher la colonne Vendus (sem.)",
+      type: "boolean",
+      defaultValue: true,
+    },
+    {
+      key: "showWeekRevenueColumn",
+      label: "Afficher la colonne Revenus (sem.)",
       type: "boolean",
       defaultValue: true,
     },
