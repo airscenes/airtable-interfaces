@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { expandRecord, useRecords } from "@airtable/blocks/interface/ui";
-import { ArrowLeftIcon, ArrowSquareOutIcon, WarningIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowSquareOutIcon, PaperclipIcon, PencilSimpleIcon, WarningIcon } from "@phosphor-icons/react";
 import FieldEditor from "./FieldEditor";
+import EvenementsSection from "./EvenementsSection";
+import EquipeSection from "./EquipeSection";
 import { Message } from "./ui";
 import { buildNom } from "./NewCreditForm";
 import { cellNumber, cellText, fmtCurrency, getFieldChoices, linkedIds, normalize } from "../utils/helpers";
@@ -35,6 +37,15 @@ const DETAIL_SECTIONS = [
       { key: "ciDateDebutPhaseField", label: "Date début de la phase", showFor: ["spectacle"] },
       { key: "ciDateFinPhaseField", label: "Date fin de la phase", showFor: ["spectacle"] },
       { key: "ciDateRefField", label: "Date de référence (sortie / dernière représentation)" },
+    ],
+  },
+  {
+    title: "Dossier",
+    fields: [
+      { key: "ciLienDbField", label: "Lien DB vers le projet", wide: true, popup: true },
+      { key: "ciDateDepotField", label: "Date dépôt du dossier à la SODEC" },
+      { key: "ciNoDossierField", label: "# dossier attribué par la SODEC" },
+      { key: "ciNotesField", label: "Journal (notes - échanges SODEC)", wide: true },
       { key: "ciLimiteField", label: "Limite dépôt SODEC" },
       // Always on their own row, side by side.
       {
@@ -47,23 +58,10 @@ const DETAIL_SECTIONS = [
     ],
   },
   {
-    title: "Dossier",
-    fields: [
-      { key: "ciLienDbField", label: "Lien DB vers le projet" },
-      { key: "ciLienGabaritsField", label: "Lien vers gabarits CI" },
-      { key: "ciCertificatField", label: "Certificat (PDF)" },
-      { key: "ciInfoFinField", label: "Collecte information financière (Excel)" },
-      { key: "ciDateDepotField", label: "Date dépôt du dossier à la SODEC" },
-      { key: "ciNoDossierField", label: "# dossier attribué par la SODEC" },
-      { key: "ciNotesField", label: "Journal (notes - échanges SODEC)", wide: true },
-    ],
-  },
-  {
     title: "Personnel clé",
-    fields: [
-      { key: "ciEquipeEnrField", label: "Équipe enregistrement", wide: true, hideFor: ["spectacle"] },
-      { key: "ciEquipeSpecField", label: "Équipe spectacle", wide: true, showFor: ["spectacle"] },
-    ],
+    team: true, // table of the canal's team (EquipeSection), no fields
+    full: true, // spans both columns
+    fields: [],
   },
   {
     title: "Checklist",
@@ -87,9 +85,125 @@ const DETAIL_SECTIONS = [
   },
   {
     title: "Information complémentaire",
-    fields: [{ key: "ciCanalField", label: "Canal associé", wide: true }],
+    stack: true, // consecutive `stack` sections share one column, one above the other
+    fields: [
+      { key: "ciLienGabaritsField", label: "Lien vers gabarits CI" },
+      { key: "ciCanalField", label: "Canal associé", wide: true },
+    ],
+  },
+  {
+    title: "Certificat",
+    stack: true,
+    fields: [{ key: "ciCertificatField", label: "Certificat (PDF)", wide: true, preview: true }],
   },
 ];
+
+// Grid items: consecutive `stack` sections (with fields) grouped into one column.
+function layoutSections(sections) {
+  const items = [];
+  for (const s of sections) {
+    if (s.stack && !s.fields.length) continue;
+    const last = items[items.length - 1];
+    if (s.stack && last?.stack) last.stack.push(s);
+    else items.push(s.stack ? { key: s.title, stack: [s] } : s);
+  }
+  return items;
+}
+
+// A link field (e.g. the project's Dropbox folder) shown as a button opening its URL
+// in a popup window. The input only shows while the field is empty, or after a click
+// on the pencil to change the link.
+function LinkPopupField({ record, field, base, canEdit, onSave }) {
+  const [blocked, setBlocked] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const url = (record.getCellValueAsString(field) || "").trim();
+  if (!url || editing) {
+    return (
+      <div className="flex items-start gap-2">
+        <div className="flex-1">
+          <FieldEditor
+            record={record}
+            field={field}
+            base={base}
+            canEdit={canEdit}
+            onSave={async (fld, value) => { await onSave(fld, value); setEditing(false); }}
+          />
+        </div>
+        {editing && (
+          <button
+            type="button"
+            // mousedown would blur the input first, which saves the draft: Annuler must not.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => setEditing(false)}
+            className="text-sm text-gray-500 dark:text-gray-400 hover:underline mt-2">
+            Annuler
+          </button>
+        )}
+      </div>
+    );
+  }
+  const open = () => {
+    const w = window.open(url, "lien-db", "popup,width=1100,height=800");
+    setBlocked(!w);
+  };
+  return (
+    <div className="flex items-center gap-2 text-sm">
+      <button
+        type="button"
+        onClick={open}
+        className="inline-flex items-center gap-1.5 text-base px-3 py-1.5 rounded-md bg-blue-blue text-white hover:opacity-90"
+      >
+        <ArrowSquareOutIcon size={16} /> Ouvrir le dossier
+      </button>
+      {canEdit && (
+        <button type="button" onClick={() => setEditing(true)} title="Modifier le lien" className="p-1.5 rounded-md text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-600">
+          <PencilSimpleIcon size={16} />
+        </button>
+      )}
+      {blocked && <span className="text-red-redDark1">Pop-up bloqué par le navigateur</span>}
+    </div>
+  );
+}
+
+// Attachment field shown as previews: Airtable's thumbnail of each file (PDF first
+// page, image), opening the file in a popup on click. Files are added through the
+// expanded record (an extension can't upload).
+function AttachmentPreview({ record, field, canEdit }) {
+  const files = record.getCellValue(field) || [];
+  return (
+    <div className="space-y-3">
+      {files.map((f) => {
+        const thumb = f.thumbnails?.large?.url || f.thumbnails?.full?.url || null;
+        return (
+          <button
+            key={f.id}
+            type="button"
+            onClick={() => window.open(f.url, "certificat", "popup,width=1000,height=900")}
+            title="Ouvrir le fichier"
+            className="block w-full max-w-xs text-left rounded-md border border-gray-200 dark:border-gray-600 overflow-hidden hover:border-blue-400"
+          >
+            {thumb ? (
+              <img src={thumb} alt={f.filename} className="w-full max-h-[320px] object-contain bg-gray-50 dark:bg-gray-800" />
+            ) : (
+              <div className="flex items-center justify-center h-32 bg-gray-50 dark:bg-gray-800 text-gray-400">
+                <PaperclipIcon size={28} />
+              </div>
+            )}
+            <div className="flex items-center gap-1 px-2 py-1 text-sm text-gray-600 dark:text-gray-300 border-t border-gray-200 dark:border-gray-600">
+              <PaperclipIcon size={14} className="shrink-0" /> <span className="truncate">{f.filename}</span>
+            </div>
+          </button>
+        );
+      })}
+      {!files.length && <div className="text-base text-gray-400">Aucun fichier</div>}
+      {canEdit && (
+        <button type="button" onClick={() => expandRecord(record)} className="text-sm text-gray-500 dark:text-gray-400 hover:underline">
+          {files.length ? "Gérer les fichiers" : "Ajouter un fichier"}
+        </button>
+      )}
+    </div>
+  );
+}
 
 function EtapeStepper({ record, field, base, canEdit, onSave }) {
   const choices = getFieldChoices(field, base) || [];
@@ -265,6 +379,67 @@ export default function CreditDetail({ base, record, cfg, canEdit, rules, onBack
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cfg, typeNorm]);
 
+  const renderSection = (section) => {
+    if (section.team) {
+      return (
+        <div key={section.title} className={`bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4 ${section.full ? "lg:col-span-2" : ""}`}>
+          <EquipeSection
+            title={section.title}
+            base={base}
+            cfg={cfg}
+            canalId={canalId}
+            prefix={typeNorm.includes("spectacle") ? "eqSpec" : "eqEnr"}
+            teamType={typeNorm.includes("videoclip") ? "Vidéoclips" : "Enregistrements"}
+          />
+        </div>
+      );
+    }
+    if (!section.fields.length) return null;
+    return (
+      <div key={section.title} className={`bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4 ${section.full ? "lg:col-span-2" : ""}`}>
+        <div className="text-sm font-semibold uppercase text-gray-500 dark:text-gray-400 mb-3">{section.title}</div>
+        {section.checklist ? (
+          <div className="space-y-2">
+            {section.fields.map((f) => (
+              <label key={f.id} className={`flex items-start gap-2 text-base ${canEdit ? "cursor-pointer" : ""}`}>
+                <span className="mt-0.5">
+                  <FieldEditor record={record} field={f.field} base={base} canEdit={canEdit} onSave={save} />
+                </span>
+                <span>{f.label}</span>
+              </label>
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3">
+            {section.fields.map((f) =>
+              f.group ? (
+                <div key={f.id} className="sm:col-span-2 grid grid-cols-2 gap-x-4">
+                  {f.group.map((g) => (
+                    <div key={g.id}>
+                      <label className="block text-sm text-gray-500 dark:text-gray-400 mb-1">{g.label}</label>
+                      <FieldEditor record={record} field={g.field} base={base} canEdit={canEdit} onSave={save} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div key={f.id} className={f.wide ? "sm:col-span-2" : ""}>
+                  <label className="block text-sm text-gray-500 dark:text-gray-400 mb-1">{f.label}</label>
+                  {f.popup ? (
+                    <LinkPopupField record={record} field={f.field} base={base} canEdit={canEdit} onSave={save} />
+                  ) : f.preview ? (
+                    <AttachmentPreview record={record} field={f.field} canEdit={canEdit} />
+                  ) : (
+                    <FieldEditor record={record} field={f.field} base={base} canEdit={canEdit} onSave={save} />
+                  )}
+                </div>
+              )
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div className="p-4 sm:p-6 max-w-6xl mx-auto text-gray-800 dark:text-gray-100">
       <button type="button" onClick={onBack} className="flex items-center gap-1 text-base text-blue-600 dark:text-blue-300 hover:underline mb-3">
@@ -295,47 +470,23 @@ export default function CreditDetail({ base, record, cfg, canEdit, rules, onBack
       )}
 
       <div className="grid gap-4 lg:grid-cols-2 mb-4">
-        {sections.map((section) => {
-          if (!section.fields.length) return null;
-          return (
-            <div key={section.title} className="bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4">
-              <div className="text-sm font-semibold uppercase text-gray-500 dark:text-gray-400 mb-3">{section.title}</div>
-              {section.checklist ? (
-                <div className="space-y-2">
-                  {section.fields.map((f) => (
-                    <label key={f.id} className={`flex items-start gap-2 text-base ${canEdit ? "cursor-pointer" : ""}`}>
-                      <span className="mt-0.5">
-                        <FieldEditor record={record} field={f.field} base={base} canEdit={canEdit} onSave={save} />
-                      </span>
-                      <span>{f.label}</span>
-                    </label>
-                  ))}
-                </div>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3">
-                  {section.fields.map((f) =>
-                    f.group ? (
-                      <div key={f.id} className="sm:col-span-2 grid grid-cols-2 gap-x-4">
-                        {f.group.map((g) => (
-                          <div key={g.id}>
-                            <label className="block text-sm text-gray-500 dark:text-gray-400 mb-1">{g.label}</label>
-                            <FieldEditor record={record} field={g.field} base={base} canEdit={canEdit} onSave={save} />
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div key={f.id} className={f.wide ? "sm:col-span-2" : ""}>
-                        <label className="block text-sm text-gray-500 dark:text-gray-400 mb-1">{f.label}</label>
-                        <FieldEditor record={record} field={f.field} base={base} canEdit={canEdit} onSave={save} />
-                      </div>
-                    )
-                  )}
-                </div>
-              )}
+        {layoutSections(sections).map((item) =>
+          item.stack ? (
+            <div key={item.key} className="space-y-4">
+              {item.stack.map(renderSection)}
             </div>
-          );
-        })}
+          ) : (
+            renderSection(item)
+          )
+        )}
       </div>
+
+      {typeNorm.includes("spectacle") && (
+        <div className="bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4 mb-4">
+          <div className="text-sm font-semibold uppercase text-gray-500 dark:text-gray-400 mb-3">Événements</div>
+          <EvenementsSection base={base} cfg={cfg} canalId={canalId} record={record} />
+        </div>
+      )}
 
       {/* A type whose rule group has no compte (e.g. "Vidéoclip":{}) doesn't track dépenses. */}
       {!(rules.configured && categoriesForType(rules, type).length === 0) && (

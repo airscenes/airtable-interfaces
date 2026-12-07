@@ -35,6 +35,11 @@ function buildCustomProperties(base, current) {
   const canauxTable = current.canauxTable || findTable(base, "Canaux");
   const depensesTable = current.depensesTable || findTable(base, "Dépenses");
   const comptesTable = current.comptesTable || findTable(base, "Comptes");
+  const evenementsTable = current.evenementsTable || findTable(base, "Événements", "Evenements");
+  const eqEnrTable = current.eqEnrTable || findTable(base, "equipe_enregistrements");
+  const eqSpecTable = current.eqSpecTable || findTable(base, "equipe_spectacle");
+  const rolesTable = current.rolesTable || findTable(base, "Rôles", "Roles");
+  const contactsTable = current.contactsTable || findTable(base, "Contacts");
 
   const field = (key, label, table, names, extra = {}) => ({
     key,
@@ -66,6 +71,7 @@ function buildCustomProperties(base, current) {
     field("ciLienGabaritsField", "Crédit : Lien vers gabarits CI", creditsTable, ["Lien vers gabarits CI"]),
     field("ciCertificatField", "Crédit : Certificat (PDF)", creditsTable, ["Certificat"]),
     field("ciInfoFinField", "Crédit : Collecte information financière", creditsTable, ["Collecte information financière"]),
+    field("ciInfoQualField", "Crédit : Collecte information qualitative", creditsTable, ["Collecte information qualitative", "Collection information qualitative"]),
     field("ciDateDepotField", "Crédit : Date dépôt du dossier à la SODEC", creditsTable, ["Date dépôt du dossier à la SODEC"]),
     field("ciNoDossierField", "Crédit : # dossier SODEC", creditsTable, ["# dossier SODEC"]),
     // Checklist
@@ -94,9 +100,28 @@ function buildCustomProperties(base, current) {
     field("ciChkHistoriqueField", "Checklist spectacle : Historique et description du projet", creditsTable, ["Historique et description du projet"]),
     field("ciChkPiecesField", "Checklist spectacle : Liste des pièces interprétées", creditsTable, ["Liste des pièces interprétées"]),
     field("ciChkPromoField", "Checklist spectacle : Matériel promotionnel avec logos", creditsTable, ["Matériel promotionnel avec logos"]),
-    // Personnel clé: lookups of the canal's team, one per kind of project
-    field("ciEquipeEnrField", "Personnel clé : équipe enregistrement (lookup)", creditsTable, ["equipe_enregistrements", "equipe_enregistrement"]),
-    field("ciEquipeSpecField", "Personnel clé : équipe spectacle (lookup)", creditsTable, ["equipe_spectacle"]),
+    // Personnel clé: the canal's team, read from its team table (one per kind of project)
+    { key: "eqEnrTable", label: "Personnel clé : table équipe enregistrement", type: "table", defaultValue: eqEnrTable || undefined },
+    field("eqEnrCanalField", "Équipe enr. : lien Canaux", eqEnrTable, ["Enregistrement"], { shouldFieldBeAllowed: isLink }),
+    field("eqEnrTravailleursField", "Équipe enr. : lien Travailleurs (ajout)", eqEnrTable, ["Travailleurs"], { shouldFieldBeAllowed: isLink }),
+    field("eqEnrTypeField", "Équipe enr. : Type d'équipe (optionnel)", eqEnrTable, ["Type d'équipe"]),
+    field("eqEnrNomField", "Équipe enr. : Nom", eqEnrTable, ["Nom"]),
+    field("eqEnrRolesField", "Équipe enr. : Rôles", eqEnrTable, ["Rôles"]),
+    field("eqEnrCourrielField", "Équipe enr. : Courriel", eqEnrTable, ["Courriel"]),
+    field("eqEnrPointsField", "Équipe enr. : Points", eqEnrTable, ["points"]),
+    field("eqEnrResidenceField", "Équipe enr. : Statut déclaration de résidence", eqEnrTable, ["Statut déclaration de résidence"]),
+    field("eqEnrAttestationField", "Équipe enr. : Attestation obtenue", eqEnrTable, ["attestation_obtenue"]),
+    { key: "rolesTable", label: "Personnel clé : table des Rôles (choix des rôles)", type: "table", defaultValue: rolesTable || undefined },
+    { key: "contactsTable", label: "Personnel clé : table des Contacts (ajout d'un travailleur)", type: "table", defaultValue: contactsTable || undefined },
+    { key: "eqSpecTable", label: "Personnel clé : table équipe spectacle", type: "table", defaultValue: eqSpecTable || undefined },
+    field("eqSpecCanalField", "Équipe spec. : lien Canaux", eqSpecTable, ["Spectacle"], { shouldFieldBeAllowed: isLink }),
+    field("eqSpecTravailleursField", "Équipe spec. : lien Travailleurs (ajout)", eqSpecTable, ["Travailleurs"], { shouldFieldBeAllowed: isLink }),
+    field("eqSpecNomField", "Équipe spec. : Nom", eqSpecTable, ["Nom"]),
+    field("eqSpecRolesField", "Équipe spec. : Rôles", eqSpecTable, ["Rôles"]),
+    field("eqSpecCourrielField", "Équipe spec. : Courriel", eqSpecTable, ["Courriel"]),
+    field("eqSpecPointsField", "Équipe spec. : Points", eqSpecTable, ["points"]),
+    field("eqSpecResidenceField", "Équipe spec. : Statut déclaration de résidence", eqSpecTable, ["Statut déclaration de résidence"]),
+    field("eqSpecAttestationField", "Équipe spec. : Attestation obtenue", eqSpecTable, ["attestation_obtenue"]),
 
     // Canaux (new record picker)
     { key: "canauxTable", label: "Table des Canaux", type: "table", defaultValue: canauxTable || undefined },
@@ -110,6 +135,16 @@ function buildCustomProperties(base, current) {
     field("depDateField", "Dépense : Date", depensesTable, ["date_depenses", "Date de facture"]),
     field("depFournisseurField", "Dépense : Fournisseur", depensesTable, ["Fournisseur"]),
     field("depNotesField", "Dépense : Notes", depensesTable, ["notes_depenses", "Notes"]),
+
+    // Événements (Spectacle credits)
+    { key: "evenementsTable", label: "Table des Événements (crédits Spectacle)", type: "table", defaultValue: evenementsTable || undefined },
+    field("evCanalField", "Événement : lien Canaux", evenementsTable, ["Spectacles", "Canaux", "Canal"], { shouldFieldBeAllowed: isLink }),
+    field("evDateField", "Événement : Date", evenementsTable, ["Date de l'événement"]),
+    field("evSalleField", "Événement : Salle", evenementsTable, ["nom_salle", "Salles"]),
+    field("evVilleField", "Événement : Ville", evenementsTable, ["nom_ville"]),
+    field("evStatutField", "Événement : Statut", evenementsTable, ["Statut"]),
+    field("evStatutSodecField", "Événement : Statut SODEC (optionnel)", evenementsTable, ["Statut SODEC"]),
+    field("evContratField", "Événement : Contrat (pièce jointe, optionnel)", evenementsTable, ["Contrat"]),
 
     // Comptes
     { key: "comptesTable", label: "Table des Comptes", type: "table", defaultValue: comptesTable || undefined },
