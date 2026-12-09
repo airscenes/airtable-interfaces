@@ -338,10 +338,16 @@ export function computeCanalPeriod({ canalId, period, cfg, records, revenusChoic
   const soldeFermeturePrecedent = previousEtat && etatsFermetureField
     ? Number(previousEtat.rec.getCellValue(etatsFermetureField)) || 0
     : 0;
-  const soldePrecedent = soldeFermeturePrecedent + soldeEntriesTotal - soldeReporteEntriesTotal;
+  // Monthly periods don't track payments: every monthly report is paid, so a positive
+  // balance is deemed paid at the end of its month and only a deficit carries over. The
+  // 52xx entries are still kept out of the dépenses (and linked to the État at clôture),
+  // but they no longer lower the solde. Half-years keep the carried solde − paiements.
+  const paiementsSuivis = period.months.length > 1;
+  const soldePrecedentBrut = soldeFermeturePrecedent + soldeEntriesTotal - soldeReporteEntriesTotal;
+  const soldePrecedent = paiementsSuivis ? soldePrecedentBrut : Math.min(soldePrecedentBrut, 0);
   const totalRevenus = sum(existingRevenus, revenusMontantField) - soldeEntriesTotal;
   const totalDepenses = sum(existingDepenses, depensesMontantField) - soldeReporteEntriesTotal;
-  const totalPaiements = sum(existingPaiements, depensesMontantField);
+  const totalPaiements = paiementsSuivis ? sum(existingPaiements, depensesMontantField) : 0;
   const producteurPart = producteurPartOf(ayantsDroits);
   const net = totalRevenus - totalDepenses;
 
@@ -352,7 +358,9 @@ export function computeCanalPeriod({ canalId, period, cfg, records, revenusChoic
     reportRevenus: existingRevenus.filter((r) => !gridIds.has(r.id) && !isSoldeEntry(r)),
     reportDepenses: existingDepenses.filter((r) => !isSoldeReporteEntry(r)),
     soldeEntriesTotal, soldeReporteEntriesTotal, soldeFermeturePrecedent, soldePrecedent,
-    totalRevenus, totalDepenses, totalPaiements, producteurPart,
+    totalRevenus, totalDepenses, totalPaiements, producteurPart, paiementsSuivis,
+    // Payments listed in the report and on screen (none when they aren't tracked).
+    reportPaiements: paiementsSuivis ? existingPaiements : [],
     // Net of the period: what the ayants-droits split. The solde is global: it carries
     // over (positive or not) until 52xx payments bring it down.
     net,

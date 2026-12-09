@@ -10,7 +10,7 @@ import { fillTemplate, hasTagPrefix, fixOverlappingMerges, normalizeWorkbookForE
 import { fetchSousDistributionLines, buildSousDistributionWorkbook } from "./sousDistribution";
 import {
   MONTHS_FR, monthIsoDate, parseIsoParts, isoFromParts, buildPeriod, defaultPeriodSelection,
-  isInPeriod, readEntryDate, eventDateIso, linksTo, linkedIds, soldeApresNet, netAPartager, producteurPartOf,
+  isInPeriod, readEntryDate, eventDateIso, linksTo, linkedIds, pad2, soldeApresNet, netAPartager, producteurPartOf,
   computeCanalPeriod, useComptes, compteIdByCode, compteIdsByPattern, computeDues,
 } from "./canalPeriod";
 import "./style.css";
@@ -557,9 +557,15 @@ function selectNames(rec, field) {
 // Filter of records on a select field. `defaultRaw` = comma-separated names checked at
 // start; nothing checked = no filter. Without a field every record matches.
 function useChoiceFilter(field, defaultRaw, records) {
-  const [selected, setSelected] = useState(
-    () => new Set(String(defaultRaw || "").split(",").map((s) => s.trim()).filter(Boolean)),
-  );
+  const parseDefault = (raw) => new Set(String(raw || "").split(",").map((s) => s.trim()).filter(Boolean));
+  const [selected, setSelected] = useState(() => parseDefault(defaultRaw));
+  // The setting can be edited while the extension is open: re-apply it when it changes
+  // (useState only reads it on mount).
+  const [appliedDefault, setAppliedDefault] = useState(defaultRaw);
+  if (appliedDefault !== defaultRaw) {
+    setAppliedDefault(defaultRaw);
+    setSelected(parseDefault(defaultRaw));
+  }
   // Choices in the field's order with their colors; for other field types, the values found.
   const choices = useMemo(() => {
     if (!field) return [];
@@ -974,6 +980,7 @@ function ExistingEntriesList({ title, table, entries, dateField, montantField, c
 //            ${total_a_spliter} (= net: only the period is split) ${solde_precedent}
 //            ${total_paiements} (52xx payments dated in the period)
 //            ${solde_fermeture} (solde précédent + net − paiements) ${deficit_reporte} (min(solde_fermeture, 0))
+//            ${deficit_fin.montant} (= deficit_reporte, its row removed when the solde fermeture ≥ 0)
 //            ${colonne.c1}…${colonne.cN}  Revenus grid column labels (revenusColumnsJson order)
 //            ${m1.nom}…${m6.nom}          month names of the half-year
 //            ${m1.c1}…${m6.cN}            grid amount for month i × column j, as shown on screen
@@ -981,6 +988,8 @@ function ExistingEntriesList({ title, table, entries, dateField, montantField, c
 //            ${depense.no_facture|date|mode_paiement|fournisseur|poste|artiste|montant|description}
 //            ${revenu.no_facture|date|mode_paiement|fournisseur|poste|artiste|montant|description}
 //            ${paiement.no_facture|date|mode_paiement|fournisseur|poste|artiste|montant|description}
+//            ${paiements.vide} = "": marks the paiement section's other rows; monthly periods
+//                              (no payment tracking) drop them with the paiement block
 //            ${revenu.libelle|categorie}  saved revenus not in the grid
 //            poste = "Identifiant du compte" of the linked compte (comptesIdentifiantField),
 //            else notes (else categorie for revenus)
@@ -1180,6 +1189,13 @@ async function fillCanalReport({
   if (soldePrecedent <= 0 && totalPaiements === 0) dropPrefixes.push("report", "repartition", "report_ayant");
   else if (soldeReporte <= 0.005 && hasTagPrefix(ws, "repartition")) dropPrefixes.push("repartition", "report_ayant");
   if (soldeFermeture <= 0 || !payables.length) dropPrefixes.push("du", "du_ayant");
+  // Monthly periods don't track payments: the paiement block and the rows tagged
+  // `${paiements.vide}` (its title, total…) are removed.
+  // Déficit left at the end of the period (row removed when there is none).
+  tags["deficit_fin.montant"] = Math.min(soldeFermeture, 0);
+  if (soldeFermeture > -0.005) dropPrefixes.push("deficit_fin");
+  tags["paiements.vide"] = "";
+  if (period.months.length === 1) dropPrefixes.push("paiement", "paiements");
 
   // Événements section: one row per event; removed altogether when there is none.
   const evenementCols = evenementsConfigured(cfg) ? parseEvenementsColumns(cfg.evenementsFieldsJson, cfg.evenementsTable).cols : [];
@@ -1264,7 +1280,8 @@ async function buildArtistWorkbook({ artistName, period, items }) {
       header: ayants.get(key), width: Math.min(Math.max(ayants.get(key).length * 0.6, 16), 24), get: (r) => (r.montants.has(key) ? r.montants.get(key) : null),
     })),
     { header: "Solde précédent", width: 18, get: (r) => r.soldePrecedent },
-    { header: "Paiements", width: 16, get: (r) => r.totalPaiements },
+    // Monthly periods don't track payments (see computeCanalPeriod).
+    ...(period.months.length > 1 ? [{ header: "Paiements", width: 16, get: (r) => r.totalPaiements }] : []),
     { header: "Solde fermeture", width: 16, get: (r) => r.soldeFermeture },
   ];
 
@@ -1917,6 +1934,12 @@ const SOLDE_FERMETURE_INFO = "Solde payable, après partage : la part des ayants
 const NET_A_PARTAGER_INFO = "Revenus − dépenses de la période, moins le déficit reporté s'il y en a un. "
   + "C'est ce montant qui est partagé entre les ayants-droits. Une perte n'est pas partagée (0 $).";
 
+// KPI row: Revenus, Dépenses, Total à partager, Solde fermeture, then Solde précédent
+// (half-years; monthly periods show it only as a carried deficit) and Total Due (> 0).
+const KPI_LG_COLS = { 4: "lg:grid-cols-4", 5: "lg:grid-cols-5", 6: "lg:grid-cols-6" };
+const kpiCount = (paiementsSuivis, soldePrecedent, soldeFermeture) =>
+  4 + (paiementsSuivis || soldePrecedent < 0 ? 1 : 0) + (soldeFermeture > 0 ? 1 : 0);
+
 // `sub` = optional small pale line under the value (e.g. the period's paiements).
 // `info` = optional tooltip text, shown on hover of an ⓘ next to the label.
 function KpiTile({ label, value, accent, sub, info }) {
@@ -2017,6 +2040,55 @@ function ConfigPrompt({ message }) {
 
 // --- Main App ---
 
+// Period shown first: a month, the current one until a canal / artist is picked, then the
+// oldest month not yet closed (see oldestOpenMonth).
+const initialPeriodSelection = () => ({ ...defaultPeriodSelection(), granularity: "month" });
+
+// Oldest month not yet closed among `canalIds`, as a PeriodPicker selection (null when
+// nothing is known): for each canal, the month after its last État de compte; with no
+// État, the month of its oldest entry not linked to an État.
+function oldestOpenMonth(canalIds, cfg, records) {
+  const {
+    etatsCanalLinkField, etatsDateField,
+    revenusCanalLinkField, revenusEtatLinkField, revenusDateField, revenusDateWriteField,
+    depensesCanalLinkField, depensesEtatLinkField, depensesDateField, depensesDateWriteField,
+  } = cfg;
+  const entrySources = [
+    [records.revenus, revenusCanalLinkField, revenusEtatLinkField, [revenusDateField, revenusDateWriteField]],
+    [records.depenses, depensesCanalLinkField, depensesEtatLinkField, [depensesDateField, depensesDateWriteField]],
+  ];
+  let best = ""; // "YYYY-MM"
+  const consider = (ym) => { if (ym && (!best || ym < best)) best = ym; };
+  for (const id of canalIds) {
+    let last = "";
+    if (records.etats && etatsCanalLinkField && etatsDateField) {
+      for (const rec of records.etats) {
+        if (!linksTo(rec, etatsCanalLinkField, id)) continue;
+        const d = isoFromParts(parseIsoParts(rec.getCellValue(etatsDateField) || rec.getCellValueAsString(etatsDateField)));
+        if (d > last) last = d;
+      }
+    }
+    if (last) {
+      const [y, m] = last.split("-").map(Number);
+      consider(m === 12 ? `${y + 1}-01` : `${y}-${pad2(m + 1)}`);
+      continue;
+    }
+    let oldest = "";
+    for (const [recs, canalField, etatField, dateFields] of entrySources) {
+      if (!recs || !canalField) continue;
+      for (const rec of recs) {
+        if (!linksTo(rec, canalField, id) || linkedIds(rec, etatField).length > 0) continue;
+        const d = isoFromParts(parseIsoParts(readEntryDate(rec, dateFields)));
+        if (d && (!oldest || d < oldest)) oldest = d;
+      }
+    }
+    consider(oldest.slice(0, 7));
+  }
+  if (!best) return null;
+  const [year, month] = best.split("-").map(Number);
+  return { granularity: "month", year, month, half: month <= 6 ? "H1" : "H2" };
+}
+
 function RoyaltyReportApp() {
   const { customPropertyValueByKey } = useCustomProperties(getCustomProperties);
 
@@ -2079,8 +2151,24 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
   );
 
   const [selectedCanalId, setSelectedCanalId] = useState(fixedCanalId);
-  const [periodSel, setPeriodSel] = useState(() => initialPeriod || defaultPeriodSelection());
+  const [periodSel, setPeriodSel] = useState(() => initialPeriod || initialPeriodSelection());
   const period = useMemo(() => buildPeriod(periodSel), [periodSel]);
+  // Jump to the oldest month not yet closed once per canal picked (not when opened
+  // from the artist page, which hands its own period over). A later period change stays.
+  const openMonthCanalRef = useRef(null);
+  useEffect(() => {
+    // Back to the list: picking the same one again jumps again.
+    if (!selectedCanalId) { openMonthCanalRef.current = null; return; }
+    if (initialPeriod) return;
+    if (openMonthCanalRef.current === selectedCanalId) return;
+    const sel = oldestOpenMonth([selectedCanalId], cfg, {
+      etats: cfg.etatsTable ? etatsRecords : null, revenus: revenusRecords, depenses: depensesRecords,
+    });
+    // Records may still be loading: retry on the next change until a month is found.
+    if (!sel) return;
+    openMonthCanalRef.current = selectedCanalId;
+    setPeriodSel(sel);
+  }, [cfg, initialPeriod, selectedCanalId, etatsRecords, revenusRecords, depensesRecords]);
   const periodKey = period.key;
   const [revenusInputs, setRevenusInputs] = useState({});
   const [saisies, setSaisies] = useState([]); // [{type: "revenu"|"depense", compteId, notes, montant, month}]
@@ -2367,7 +2455,9 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
   // Unsaved saisies on the solde comptes count in Solde précédent too (see computeCanalPeriod).
   const soldeSaisiesTotal = sumSaisies((r) => r.type !== "depense" && soldeCompteId && r.compteId === soldeCompteId);
   const soldeReporteSaisiesTotal = sumSaisies((r) => r.type === "depense" && soldeReporteCompteId && r.compteId === soldeReporteCompteId);
-  const soldePrecedent = calc.soldePrecedent + soldeSaisiesTotal - soldeReporteSaisiesTotal;
+  // Monthly periods carry only a deficit (see computeCanalPeriod), unsaved saisies included.
+  const soldePrecedentBrut = calc.soldePrecedent + soldeSaisiesTotal - soldeReporteSaisiesTotal;
+  const soldePrecedent = calc.paiementsSuivis ? soldePrecedentBrut : Math.min(soldePrecedentBrut, 0);
 
   const handleRevenusChange = (m, choiceId, val) => {
     setRevenusInputs((prev) => ({ ...prev, [m]: { ...(prev[m] || {}), [choiceId]: val } }));
@@ -2457,7 +2547,7 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
         revenusInputs,
         revenus: calc.reportRevenus,
         depenses: calc.reportDepenses,
-        paiements: calc.existingPaiements,
+        paiements: calc.reportPaiements,
         evenements: calc.existingEvenements,
         ayantsDroits,
         soldePrecedent,
@@ -2692,11 +2782,20 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
       )}
 
       {/* KPIs stay pinned while scrolling (sm+ only: stacked on mobile they'd eat the screen). */}
-      <div className={`grid grid-cols-1 sm:grid-cols-2 ${soldeFermeture > 0 ? "lg:grid-cols-6" : "lg:grid-cols-5"} gap-3 mb-4 sm:sticky sm:top-0 sm:z-10 sm:py-2 bg-gray-gray50 dark:bg-gray-gray800`}>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${KPI_LG_COLS[kpiCount(calc.paiementsSuivis, soldePrecedent, soldeFermeture)]} gap-3 mb-4 sm:sticky sm:top-0 sm:z-10 sm:py-2 bg-gray-gray50 dark:bg-gray-gray800`}>
         <KpiTile label="Total Revenus" value={totalRevenus} accent="green" />
         <KpiTile label="Total Dépenses" value={totalDepenses} accent="red" />
-        <KpiTile label="Solde précédent" value={soldePrecedent} sub={`Paiements : ${fmtCurrency(totalPaiements)}`} />
-        <KpiTile label="Total à partager" value={netAPartager(soldePrecedent, net)} info={NET_A_PARTAGER_INFO} />
+        {calc.paiementsSuivis ? (
+          <>
+            <KpiTile label="Solde précédent" value={soldePrecedent} sub={`Paiements : ${fmtCurrency(totalPaiements)}`} />
+            <KpiTile label="Total à partager" value={netAPartager(soldePrecedent, net)} info={NET_A_PARTAGER_INFO} />
+          </>
+        ) : (
+          <>
+            <KpiTile label="Total à partager" value={netAPartager(soldePrecedent, net)} info={NET_A_PARTAGER_INFO} />
+            {soldePrecedent < 0 && <KpiTile label="Déficit précédent" value={soldePrecedent} accent="red" />}
+          </>
+        )}
         <KpiTile label="Solde fermeture" value={soldeFermeture} accent={soldeFermeture < 0 ? "red" : undefined} info={SOLDE_FERMETURE_INFO} />
         {soldeFermeture > 0 && <KpiTile label="Total Due" value={soldeFermeture} accent="blue" />}
       </div>
@@ -2836,7 +2935,7 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
         </>
       )}
 
-      {paiementCompteIds.size > 0 && (
+      {paiementCompteIds.size > 0 && calc.paiementsSuivis && (
         <>
           <h2 className="text-2xl font-display font-bold text-gray-gray700 dark:text-gray-gray100 mt-2 mb-3">
             Paiements
@@ -2952,8 +3051,10 @@ function ArtistApp({ cfg }) {
 
   const [selectedArtistId, setSelectedArtistId] = useState(null);
   const [openCanalId, setOpenCanalId] = useState(null);
-  const [periodSel, setPeriodSel] = useState(defaultPeriodSelection);
+  const [periodSel, setPeriodSel] = useState(initialPeriodSelection);
   const period = useMemo(() => buildPeriod(periodSel), [periodSel]);
+  // Monthly periods don't track payments: no Paiements column (see computeCanalPeriod).
+  const paiementsSuivis = period.months.length > 1;
   const [search, setSearch] = useState("");
   const [canalSearch, setCanalSearch] = useState("");
   const [checked, setChecked] = useState(() => new Set());
@@ -3013,6 +3114,26 @@ function ArtistApp({ cfg }) {
   [artistesRecords, artistesImageField, projetsByArtist]);
   const filteredArtists = useMemo(() => filterBySearch(artists, search), [artists, search]);
   const selectedArtist = artists.find((a) => a.id === selectedArtistId) || null;
+
+  // Jump to the oldest month not yet closed once per artist picked, over the artist's
+  // canaux kept by the canal filter. A later period change stays.
+  const openMonthArtistRef = useRef(null);
+  useEffect(() => {
+    // Back to the list: picking the same one again jumps again.
+    if (!selectedArtistId) { openMonthArtistRef.current = null; return; }
+    if (openMonthArtistRef.current === selectedArtistId) return;
+    const canauxById = new Map((canauxRecords || []).map((r) => [r.id, r]));
+    const canalIds = (projetsByArtist.get(selectedArtistId) || [])
+      .flatMap((g) => g.canalIds)
+      .filter((id) => canauxById.has(id) && canalMatches(canauxById.get(id)));
+    const sel = oldestOpenMonth(canalIds, cfg, {
+      etats: etatsTable ? etatsRecords : null, revenus: revenusRecords, depenses: depensesRecords,
+    });
+    // Records may still be loading: retry on the next change until a month is found.
+    if (!sel) return;
+    openMonthArtistRef.current = selectedArtistId;
+    setPeriodSel(sel);
+  }, [cfg, selectedArtistId, projetsByArtist, canauxRecords, canalMatches, etatsTable, etatsRecords, revenusRecords, depensesRecords]);
 
   // UPCs / catalogs shared between canaux, across all loaded canaux (not only the artist's).
   const sharedKeys = useMemo(
@@ -3203,7 +3324,7 @@ function ArtistApp({ cfg }) {
             revenusInputs: r.pending,
             revenus: r.calc.reportRevenus,
             depenses: r.calc.reportDepenses,
-            paiements: r.calc.existingPaiements,
+            paiements: r.calc.reportPaiements,
             evenements: r.calc.existingEvenements,
             ayantsDroits: r.calc.ayantsDroits,
             soldePrecedent: r.calc.soldePrecedent,
@@ -3413,11 +3534,20 @@ function ArtistApp({ cfg }) {
       )}
 
       {/* Totals of the ticked canaux; pinned while scrolling like the canal page's KPIs. */}
-      <div className={`grid grid-cols-1 sm:grid-cols-2 ${sumOf("soldeFermeture") > 0 ? "lg:grid-cols-6" : "lg:grid-cols-5"} gap-3 mb-4 sm:sticky sm:top-0 sm:z-10 sm:py-2 bg-gray-gray50 dark:bg-gray-gray800`}>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${KPI_LG_COLS[kpiCount(paiementsSuivis, sumOf("soldePrecedent"), sumOf("soldeFermeture"))]} gap-3 mb-4 sm:sticky sm:top-0 sm:z-10 sm:py-2 bg-gray-gray50 dark:bg-gray-gray800`}>
         <KpiTile label="Total Revenus" value={sumOf("totalRevenus")} accent="green" />
         <KpiTile label="Total Dépenses" value={sumOf("totalDepenses")} accent="red" />
-        <KpiTile label="Solde précédent" value={sumOf("soldePrecedent")} sub={`Paiements : ${fmtCurrency(sumOf("totalPaiements"))}`} />
-        <KpiTile label="Total à partager" value={sumOf("aPartager")} info={NET_A_PARTAGER_INFO} />
+        {paiementsSuivis ? (
+          <>
+            <KpiTile label="Solde précédent" value={sumOf("soldePrecedent")} sub={`Paiements : ${fmtCurrency(sumOf("totalPaiements"))}`} />
+            <KpiTile label="Total à partager" value={sumOf("aPartager")} info={NET_A_PARTAGER_INFO} />
+          </>
+        ) : (
+          <>
+            <KpiTile label="Total à partager" value={sumOf("aPartager")} info={NET_A_PARTAGER_INFO} />
+            {sumOf("soldePrecedent") < 0 && <KpiTile label="Déficit précédent" value={sumOf("soldePrecedent")} accent="red" />}
+          </>
+        )}
         <KpiTile
           label="Solde fermeture"
           value={sumOf("soldeFermeture")}
@@ -3503,14 +3633,14 @@ function ArtistApp({ cfg }) {
                   <th className="p-2 text-right">Revenus</th>
                   <th className="p-2 text-right">Dépenses</th>
                   <th className="p-2 text-right whitespace-nowrap">Solde précédent</th>
-                  <th className="p-2 text-right">Paiements</th>
+                  {paiementsSuivis && <th className="p-2 text-right">Paiements</th>}
                   <th className="p-2 text-right whitespace-nowrap">Solde fermeture</th>
                 </tr>
               </thead>
               <tbody>
                 {visibleGroups.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="p-3 text-center text-gray-gray500 italic">
+                    <td colSpan={paiementsSuivis ? 8 : 7} className="p-3 text-center text-gray-gray500 italic">
                       {canalSearch ? `Aucun canal ne correspond à « ${canalSearch} ».` : "Aucun canal ne correspond au filtre."}
                     </td>
                   </tr>
@@ -3529,7 +3659,7 @@ function ArtistApp({ cfg }) {
                             title="Cocher les canaux du projet"
                           />
                         </td>
-                        <td className="p-2 font-semibold text-gray-gray700 dark:text-gray-gray100" colSpan={6}>
+                        <td className="p-2 font-semibold text-gray-gray700 dark:text-gray-gray100" colSpan={paiementsSuivis ? 6 : 5}>
                           {g.name} <span className="text-gray-gray500 font-normal">({g.rows.length})</span>
                         </td>
                         <td className="p-2 text-right whitespace-nowrap font-semibold text-gray-gray700 dark:text-gray-gray100">
@@ -3538,7 +3668,7 @@ function ArtistApp({ cfg }) {
                       </tr>
                       {g.rows.map((r) => {
                         const empty = r.calc.existingRevenus.length === 0 && r.calc.existingDepenses.length === 0
-                          && r.calc.existingPaiements.length === 0 && r.pendingTotal === 0;
+                          && r.calc.reportPaiements.length === 0 && r.pendingTotal === 0;
                         const reason = r.calc.status === "open" ? rowClotureBlocker(r) : null;
                         return (
                           <tr key={r.id} className="border-t border-gray-gray100 dark:border-gray-gray600 hover:bg-gray-gray50 dark:hover:bg-gray-gray800">
@@ -3567,7 +3697,7 @@ function ArtistApp({ cfg }) {
                             <td className="p-2 align-top text-right whitespace-nowrap text-green-greenDark1">{fmtCurrency(r.totalRevenus)}</td>
                             <td className="p-2 align-top text-right whitespace-nowrap text-red-redDark1">{fmtCurrency(r.totalDepenses)}</td>
                             <td className="p-2 align-top text-right whitespace-nowrap">{fmtCurrency(r.soldePrecedent)}</td>
-                            <td className="p-2 align-top text-right whitespace-nowrap">{fmtCurrency(r.totalPaiements)}</td>
+                            {paiementsSuivis && <td className="p-2 align-top text-right whitespace-nowrap">{fmtCurrency(r.totalPaiements)}</td>}
                             <td className={`p-2 align-top text-right whitespace-nowrap font-semibold ${r.soldeFermeture < 0 ? "text-red-redDark1" : "text-blue-blueDark1"}`}>
                               {fmtCurrency(r.soldeFermeture)}
                             </td>
@@ -3583,7 +3713,7 @@ function ArtistApp({ cfg }) {
                   <td className="p-2 text-right whitespace-nowrap">{fmtCurrency(sumOf("totalRevenus"))}</td>
                   <td className="p-2 text-right whitespace-nowrap">{fmtCurrency(sumOf("totalDepenses"))}</td>
                   <td className="p-2 text-right whitespace-nowrap">{fmtCurrency(sumOf("soldePrecedent"))}</td>
-                  <td className="p-2 text-right whitespace-nowrap">{fmtCurrency(sumOf("totalPaiements"))}</td>
+                  {paiementsSuivis && <td className="p-2 text-right whitespace-nowrap">{fmtCurrency(sumOf("totalPaiements"))}</td>}
                   <td className="p-2 text-right whitespace-nowrap">{fmtCurrency(sumOf("soldeFermeture"))}</td>
                 </tr>
               </tbody>
