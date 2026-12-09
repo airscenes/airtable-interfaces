@@ -32,7 +32,7 @@ async function fetchTemplateUrlForBase(workingBaseId, pat) {
   return tplUrl;
 }
 import { EventReportsPanel } from "./eventReports";
-import { parseIsoParts, readDateIso, filterForPeriod, belongsToSpectacle } from "./periodFilters";
+import { parseIsoParts, readDateIso, isBeforePeriod, filterForPeriod, filterLinesForReport, belongsToSpectacle } from "./periodFilters";
 import "./style.css";
 
 // --- Helpers ---
@@ -200,6 +200,12 @@ function getCustomProperties(base) {
     { key: "evenementLieuField", label: "Champ Lieu (Événements, optionnel) — rapports par événement", type: "field", table: evenementsTable, shouldFieldBeAllowed: anyField },
     { key: "organismesTable", label: "Table des Organismes (producteur du spectacle)", type: "table" },
     { key: "organismeTemplateField", label: "Champ template rapports par événement (Organismes, pièce jointe)", type: "field", table: organismesTable, shouldFieldBeAllowed: anyField },
+
+    // --- Projets: Revenus / Dépenses follow the projet of the events shown (no date filter) ---
+    // Empty = off: every line is placed by its date (historical behavior).
+    { key: "evenementProjetsLinkField", label: "Lien Projets (Événements) — revenus/dépenses suivent le projet affiché", type: "field", table: evenementsTable, shouldFieldBeAllowed: anyField },
+    { key: "factureProjetsLinkField", label: "Lien Projets (Factures)", type: "field", table: facturesTable, shouldFieldBeAllowed: anyField },
+    { key: "depensesFactureLinkField", label: "Lien Facture (Dépenses)", type: "field", table: depensesTable, shouldFieldBeAllowed: anyField },
   ];
 }
 
@@ -750,7 +756,6 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
         <tbody>
           {groupByCategory ? (
             groups.map(([cat, rows]) => {
-              const groupTotal = rows.reduce((s, e) => s + e.m, 0);
               const isCollapsed = !expanded.has(cat);
               return (
                 <Fragment key={cat}>
@@ -758,7 +763,8 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
                     onClick={() => toggleGroup(cat)}
                     className="bg-gray-gray100 dark:bg-gray-gray800 border-t border-gray-gray200 dark:border-gray-gray600 cursor-pointer select-none hover:bg-gray-gray200 dark:hover:bg-gray-gray600"
                   >
-                    <td colSpan={showCheck ? 3 : 2} className="p-2 font-semibold text-gray-gray700 dark:text-gray-gray100">
+                    {/* No per-category subtotal (client request): only the grand total below. */}
+                    <td colSpan={showCheck ? 4 : 3} className="p-2 font-semibold text-gray-gray700 dark:text-gray-gray100">
                       <span
                         className="inline-block w-4 text-gray-gray500 transition-transform"
                         style={{ transform: isCollapsed ? "rotate(-90deg)" : "none" }}
@@ -766,9 +772,6 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
                         ▾
                       </span>
                       {cat} <span className="text-gray-gray500 font-normal">({rows.length})</span>
-                    </td>
-                    <td className="p-2 text-right font-semibold text-gray-gray700 dark:text-gray-gray100 whitespace-nowrap">
-                      {fmtCurrency(groupTotal)}
                     </td>
                   </tr>
                   {!isCollapsed && rows.map((row) => {
@@ -1358,6 +1361,7 @@ function ReportInner({ cfg }) {
     depensesMontantField, depensesCompteField, depensesDescriptionField, depensesEvenementLinkField,
     revenusEvenementLinkField, revenusCompteField, evenementLieuField,
     organismesTable, organismeTemplateField,
+    evenementProjetsLinkField, factureProjetsLinkField, depensesFactureLinkField,
   } = cfg;
 
   // Organisme link: Spectacles.Producteur → Factures.Organisations (each falls back to "Organismes").
@@ -1376,6 +1380,7 @@ function ReportInner({ cfg }) {
   const depensesRecords = useRecords(depensesTable || revenusTable);
   const etatsRecords = useRecords(etatsTable || revenusTable);
   const organismesRecords = useRecords(organismesTable || spectaclesTable);
+  const facturesRecords = useRecords(facturesTable);
 
   const [selectedSpectacleId, setSelectedSpectacleId] = useState(null);
   // "mensuel" = monthly État de compte (can close the period); "evenements" = per-event download.
@@ -1503,12 +1508,77 @@ function ReportInner({ cfg }) {
     dateFields: [evenementDateField], year, month, excludeIds: reconciledEventIdsElsewhere,
   }), [evenementsRecords, evenementSpectacleIdField, selectedSpectacleId, spectacleName, evenementDateField, year, month, reconciledEventIdsElsewhere]);
 
+  // --- Bookings (projets) ---
+  // When the Projets links are configured, a Revenus / Dépenses line tied to a projet (through its
+  // facture) or to an event follows it: it shows when the projet's events are in the report (the
+  // interface filter decides which events, e.g. Statut du booking Terminé / Compensé), whatever
+  // the line's date. Keys: "p:<projetId>", "e:<eventId>".
+  const factureProjets = useMemo(() => {
+    const map = new Map();
+    if (!factureProjetsLinkField) return map;
+    for (const f of facturesRecords || []) map.set(f.id, resolveLinkedIds(f, factureProjetsLinkField));
+    return map;
+  }, [facturesRecords, factureProjetsLinkField]);
+
+  const projetsOn = !!(evenementProjetsLinkField && factureProjetsLinkField);
+  const eventKeys = (ev) => [
+    `e:${ev.id}`,
+    ...(evenementProjetsLinkField ? resolveLinkedIds(ev, evenementProjetsLinkField).map((id) => `p:${id}`) : []),
+  ];
+  const lineKeys = (factureLinkField, eventLinkField) => (rec) => {
+    const keys = [];
+    if (projetsOn && factureLinkField) {
+      for (const fid of resolveLinkedIds(rec, factureLinkField)) {
+        for (const pid of factureProjets.get(fid) || []) keys.push(`p:${pid}`);
+      }
+    }
+    if (projetsOn && eventLinkField) for (const id of resolveLinkedIds(rec, eventLinkField)) keys.push(`e:${id}`);
+    return keys;
+  };
+  const revenuKeys = useMemo(
+    () => lineKeys(revenusFactureLinkField, revenusEvenementLinkField),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projetsOn, factureProjets, revenusFactureLinkField, revenusEvenementLinkField],
+  );
+  const depenseKeys = useMemo(
+    () => lineKeys(depensesFactureLinkField, depensesEvenementLinkField),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [projetsOn, factureProjets, depensesFactureLinkField, depensesEvenementLinkField],
+  );
+
+  // Bookings of the events shown in this report.
+  const shownKeys = useMemo(() => {
+    const set = new Set();
+    for (const ev of spectacleEvenements) for (const k of eventKeys(ev)) set.add(k);
+    return set;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spectacleEvenements, evenementProjetsLinkField]);
+
+  // Bookings already reported on an État dated before this month: their late lines (invoiced after
+  // the report, e.g. an overage) land on this report.
+  const reportedKeys = useMemo(() => {
+    const set = new Set();
+    if (!projetsOn || !etatsRecords || !etatEvenementsLinkField || !etatDateField) return set;
+    const evById = new Map((evenementsRecords || []).map((r) => [r.id, r]));
+    for (const etat of etatsRecords) {
+      if (etat.id === currentEtatId) continue;
+      if (!isBeforePeriod(etat.getCellValue(etatDateField), year, month)) continue;
+      for (const id of resolveLinkedIds(etat, etatEvenementsLinkField)) {
+        const ev = evById.get(id);
+        for (const k of ev ? eventKeys(ev) : [`e:${id}`]) set.add(k);
+      }
+    }
+    return set;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projetsOn, etatsRecords, etatEvenementsLinkField, etatDateField, evenementsRecords, evenementProjetsLinkField, currentEtatId, year, month]);
+
   // Revenus = invoice lines. A line without its own date takes the fallback date (e.g. the date
   // of its représentation) instead of dropping out of every month.
-  const spectacleRevenusAll = useMemo(() => filterForPeriod(revenusRecords, {
+  const spectacleRevenusAll = useMemo(() => filterLinesForReport(revenusRecords, {
+    bookingKeys: revenuKeys, shownKeys, reportedKeys,
     spectacleField: revenusSpectacleIdField, spectacleId: selectedSpectacleId, spectacleName,
     dateFields: [revenusDateField, revenusDateFallbackField], year, month, excludeIds: reconciledRevenuIdsElsewhere,
-  }), [revenusRecords, revenusSpectacleIdField, selectedSpectacleId, spectacleName, revenusDateField, revenusDateFallbackField, year, month, reconciledRevenuIdsElsewhere]);
+  }), [revenusRecords, revenuKeys, shownKeys, reportedKeys, revenusSpectacleIdField, selectedSpectacleId, spectacleName, revenusDateField, revenusDateFallbackField, year, month, reconciledRevenuIdsElsewhere]);
 
   const spectacleRevenusVisible = spectacleRevenusAll;
   const spectacleRevenus = useMemo(
@@ -1538,11 +1608,12 @@ function ReportInner({ cfg }) {
         ? spectacleRevenusVisible.filter((r) => (Number(r.getCellValue(revenusMontantField)) || 0) < 0)
         : [];
     }
-    return filterForPeriod(depensesRecords, {
+    return filterLinesForReport(depensesRecords, {
+      bookingKeys: depenseKeys, shownKeys, reportedKeys,
       spectacleField: depensesSpectacleField, spectacleId: selectedSpectacleId, spectacleName,
       dateFields: [depensesDateField, depensesDateFallbackField], year, month, excludeIds: reconciledDepenseIdsElsewhere,
     }).filter((r) => !depensesMontantField || (Number(r.getCellValue(depensesMontantField)) || 0) !== 0);
-  }, [depensesTable, depensesRecords, depensesSpectacleField, depensesMontantField, depensesDateField, depensesDateFallbackField,
+  }, [depensesTable, depensesRecords, depenseKeys, shownKeys, reportedKeys, depensesSpectacleField, depensesMontantField, depensesDateField, depensesDateFallbackField,
     selectedSpectacleId, spectacleName, year, month, reconciledDepenseIdsElsewhere, spectacleRevenusVisible, revenusMontantField]);
 
   // Map (record id → ISO date) for display and export, with the same fallback as the filter.
@@ -1584,13 +1655,23 @@ function ReportInner({ cfg }) {
     return records.reduce((s, r) => s + (Number(r.getCellValue(field)) || 0), 0);
   };
 
-  // Events with at least one Revenus line linked, whatever its date: they are invoiced.
+  // Events with at least one Revenus line linked, whatever its date: they are invoiced. With the
+  // Projets links, an event is also invoiced when its projet has a Revenus line (through a facture).
   const invoicedEventIds = useMemo(() => {
     const set = new Set();
-    if (!revenusEvenementLinkField) return set;
-    for (const r of revenusRecords || []) for (const id of resolveLinkedIds(r, revenusEvenementLinkField)) set.add(id);
+    if (revenusEvenementLinkField) {
+      for (const r of revenusRecords || []) for (const id of resolveLinkedIds(r, revenusEvenementLinkField)) set.add(id);
+    }
+    if (projetsOn) {
+      const invoicedKeys = new Set();
+      for (const r of revenusRecords || []) for (const k of revenuKeys(r)) invoicedKeys.add(k);
+      for (const ev of spectacleEvenements) {
+        if (eventKeys(ev).some((k) => invoicedKeys.has(k))) set.add(ev.id);
+      }
+    }
     return set;
-  }, [revenusRecords, revenusEvenementLinkField]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revenusRecords, revenusEvenementLinkField, projetsOn, revenuKeys, spectacleEvenements]);
 
   // Events whose Cachet + Remise count as revenus: all of them (historical behavior), or only
   // the ones not invoiced yet when evenementCachetSiNonFacture is on.

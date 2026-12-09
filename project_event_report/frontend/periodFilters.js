@@ -85,6 +85,27 @@ export function belongsToSpectacle(rec, field, spectacleId, spectacleName) {
  * (`excludeIds`) are left out. Without `dateFields`, only the spectacle filter applies; a record
  * with no date at all is left out (it can't be placed in a month).
  */
+/**
+ * Revenus / Dépenses of the monthly report. A line tied to a booking (keys such as "p:<projetId>"
+ * through its facture, or "e:<eventId>", returned by `bookingKeys`) follows its booking, whatever
+ * its date: shown when one of its bookings is shown in the report (`shownKeys`), or was already
+ * reported on an earlier État (`reportedKeys`: a line invoiced afterwards, e.g. an overage, lands
+ * on the next report instead of never showing). A line tied to no booking (general line of the
+ * spectacle) keeps the date rule of filterForPeriod. Lines on another État (`excludeIds`) never show.
+ */
+export function filterLinesForReport(records, { bookingKeys, shownKeys, reportedKeys, ...periodOpts }) {
+  if (!periodOpts.spectacleId) return [];
+  const booked = [];
+  const general = [];
+  for (const rec of records || []) {
+    const keys = bookingKeys ? bookingKeys(rec) : [];
+    if (keys.length === 0) general.push(rec);
+    else if (periodOpts.excludeIds && periodOpts.excludeIds.has(rec.id)) continue;
+    else if (keys.some((k) => shownKeys.has(k) || (reportedKeys && reportedKeys.has(k)))) booked.push(rec);
+  }
+  return [...booked, ...filterForPeriod(general, periodOpts)];
+}
+
 export function filterForPeriod(records, { spectacleField, spectacleId, spectacleName, dateFields = [], year, month, excludeIds }) {
   if (!spectacleId) return [];
   const dated = dateFields.some(Boolean);
