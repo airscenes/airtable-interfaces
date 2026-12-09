@@ -10,7 +10,7 @@ import { fillTemplate, hasTagPrefix, fixOverlappingMerges, normalizeWorkbookForE
 import { fetchSousDistributionLines, buildSousDistributionWorkbook } from "./sousDistribution";
 import {
   MONTHS_FR, monthIsoDate, parseIsoParts, isoFromParts, buildPeriod, defaultPeriodSelection,
-  isInPeriod, readEntryDate, linksTo, linkedIds, soldeApresNet, netAPartager, producteurPartOf,
+  isInPeriod, readEntryDate, eventDateIso, linksTo, linkedIds, soldeApresNet, netAPartager, producteurPartOf,
   computeCanalPeriod, useComptes, compteIdByCode, compteIdsByPattern, computeDues,
 } from "./canalPeriod";
 import "./style.css";
@@ -85,6 +85,9 @@ function getCustomProperties(base) {
   const anyField = () => true;
 
   const artistesTable = findTable("artiste") || tables[0];
+  // No fallback: without an Événements table in Données, its field properties are dropped
+  // below (a field property with no table crashes the SDK; tables[0] would offer the wrong fields).
+  const evenementsTable = findTable("événement", "evenement", "évènement", "représentation", "representation", "event");
   const projetsTable = findTable("projet") || tables[0];
 
   return [
@@ -155,6 +158,12 @@ function getCustomProperties(base) {
     { key: "depensesNotesField", label: "Champ Notes (Dépenses) — reçoit le label de colonne", type: "field", table: depensesTable, shouldFieldBeAllowed: anyField },
     { key: "depensesDescriptionField", label: "Champ Description (Dépenses, optionnel)", type: "field", table: depensesTable, shouldFieldBeAllowed: anyField },
 
+    // --- Événements (optionnel, canaux de spectacle) : listés à l'écran et dans le rapport, liés à l'État à la clôture ---
+    { key: "evenementsTable", label: "Table des Événements (optionnel, spectacles)", type: "table" },
+    { key: "evenementsCanalLinkField", label: "Lien Canal (Événements)", type: "field", table: evenementsTable, shouldFieldBeAllowed: anyField },
+    { key: "evenementsDateField", label: "Champ Date (Événements)", type: "field", table: evenementsTable, shouldFieldBeAllowed: anyField },
+    { key: "evenementsFieldsJson", label: 'Colonnes Événements (JSON, ex. ["Ville","Salle"])', type: "string", defaultValue: "[]" },
+
     // --- Comptes (pour les lignes ad-hoc) ---
     { key: "comptesTable", label: "Table des Comptes", type: "table" },
     { key: "comptesNumeroField", label: "Champ numero_compte (Comptes) — < 5000 = Revenu, ≥ 5000 = Dépense", type: "field", table: comptesTableGuess, shouldFieldBeAllowed: anyField },
@@ -180,6 +189,7 @@ function getCustomProperties(base) {
     { key: "etatsRevenusLinkField", label: "Lien Revenus (États de compte)", type: "field", table: etatsTable, shouldFieldBeAllowed: anyField },
     { key: "etatsDepensesLinkField", label: "Lien Dépenses (États de compte)", type: "field", table: etatsTable, shouldFieldBeAllowed: anyField },
     { key: "etatsArtisteLinkField", label: "Lien Artiste (États de compte, optionnel — rempli en mode Artiste)", type: "field", table: etatsTable, shouldFieldBeAllowed: anyField },
+    { key: "etatsEvenementsLinkField", label: "Lien Événements (États de compte, optionnel — rempli à la clôture)", type: "field", table: etatsTable, shouldFieldBeAllowed: anyField },
     { key: "soldeOuvertureCompte", label: "No de compte Solde d'ouverture (numero_compte, ex. 4000)", type: "string", defaultValue: "4000" },
     { key: "soldeReporteCompte", label: "No de compte Solde reporté (dépense, numero_compte, ex. 5000)", type: "string", defaultValue: "5000" },
     { key: "paiementsComptes", label: "Comptes de paiement (Dépenses, optionnel, ex. 52xx ou 5200-5299) — paiements du solde, datés par la facture", type: "string", defaultValue: "" },
@@ -207,7 +217,7 @@ function getCustomProperties(base) {
     { key: "royaltiesColumn", label: "Label colonne Believe (dans JSON Revenus)", type: "string", defaultValue: "Believe" },
     { key: "bandcampColumn", label: "Label colonne Bandcamp (dans JSON Revenus)", type: "string", defaultValue: "Bandcamp" },
     { key: "propagandeColumn", label: "Label colonne Propagande (dans JSON Revenus)", type: "string", defaultValue: "Propagande" },
-  ];
+  ].filter((p) => p.type !== "field" || p.table);
 }
 
 // --- UI: Canal card ---
@@ -661,6 +671,143 @@ function getLinkNames(rec, field) {
   return rec.getCellValueAsString(field);
 }
 
+// --- Événements (spectacle canaux) ---
+
+// The Événements feature is on once its table, canal link and date field are set.
+const evenementsConfigured = (cfg) => !!(cfg.evenementsTable && cfg.evenementsCanalLinkField && cfg.evenementsDateField);
+
+// Columns from `evenementsFieldsJson`: ["Ville","Salle"] or [{ label, fieldName }]. A field
+// not found (typo, or not ticked in Données) keeps its column, empty, so the template's
+// ${evenement.cN} numbering never shifts; `missing` lists those names.
+function parseEvenementsColumns(raw, table) {
+  if (!table || !raw || typeof raw !== "string" || !raw.trim()) return { cols: [], missing: [], error: null };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return { cols: [], missing: [], error: null };
+    const cols = [];
+    for (const entry of parsed) {
+      const fieldName = typeof entry === "string" ? entry : entry && entry.fieldName;
+      if (!fieldName) continue;
+      const field = table.fields.find((f) => f.name === fieldName) || null;
+      cols.push({ label: (entry && typeof entry === "object" && entry.label) || fieldName, fieldName, field });
+    }
+    return { cols, missing: cols.filter((c) => !c.field).map((c) => c.fieldName), error: null };
+  } catch (e) {
+    return { cols: [], missing: [], error: e.message };
+  }
+}
+
+// "currency" | "percent" | "number" of a numeric field (direct, or formula / rollup result).
+function numberKindOf(field) {
+  const types = [field?.config?.type, field?.config?.options?.result?.type];
+  if (types.includes("currency")) return "currency";
+  if (types.includes("percent")) return "percent";
+  return "number";
+}
+
+// One event cell: { text, num } — `num` is set when the cell holds a plain number.
+function evenementCell(rec, col) {
+  if (!col.field) return { text: "", num: null };
+  const v = rec.getCellValue(col.field);
+  if (typeof v !== "number") return { text: rec.getCellValueAsString(col.field), num: null };
+  const kind = numberKindOf(col.field);
+  const text = kind === "currency"
+    ? fmtCurrency(v)
+    : kind === "percent"
+      ? `${(v * 100).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} %`
+      : v.toLocaleString("fr-FR", { maximumFractionDigits: 2 });
+  return { text, num: v, kind };
+}
+
+function EvenementsSection({ table, evenements, dateField, columns, missing, error, periodStart }) {
+  const canOpen = !!table && table.hasPermissionToExpandRecords();
+  // Total per numeric column (percent columns are not summed).
+  const totals = columns.map((col) => {
+    let sum = 0;
+    let kind = null;
+    for (const rec of evenements) {
+      const c = evenementCell(rec, col);
+      if (c.num == null || c.kind === "percent") continue;
+      sum += c.num;
+      kind = c.kind;
+    }
+    if (!kind) return "";
+    return kind === "currency" ? fmtCurrency(sum) : sum.toLocaleString("fr-FR", { maximumFractionDigits: 2 });
+  });
+  const hasTotals = totals.some(Boolean);
+  return (
+    <>
+      <h2 className="text-2xl font-display font-bold text-gray-gray700 dark:text-gray-gray100 mt-2 mb-3">
+        Événements <span className="text-gray-gray500 font-normal">({evenements.length})</span>
+      </h2>
+      <div className="bg-white dark:bg-gray-gray700 rounded-lg shadow-sm p-4 mb-6">
+        {error && (
+          <div className="mb-2 text-sm text-red-redDark1 dark:text-red-redLight1">Colonnes Événements (JSON) invalide : {error}</div>
+        )}
+        {missing.length > 0 && (
+          <div className="mb-2 text-sm text-orange-orangeDark1">
+            Champ{missing.length > 1 ? "s" : ""} introuvable{missing.length > 1 ? "s" : ""} dans Événements : {missing.join(", ")} (à cocher dans Données).
+          </div>
+        )}
+        <div className="border border-gray-gray100 dark:border-gray-gray600 rounded overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-gray50 dark:bg-gray-gray800">
+              <tr>
+                <th className="text-left p-2" style={{ width: 150 }}>Date</th>
+                <th className="text-left p-2">Événement</th>
+                {columns.map((col, j) => (
+                  <th key={j} className="text-left p-2">{col.label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {evenements.map((rec) => {
+                const date = eventDateIso(rec, dateField);
+                return (
+                  <tr
+                    key={rec.id}
+                    onClick={canOpen ? () => expandRecord(rec) : undefined}
+                    title={canOpen ? "Ouvrir la fiche" : undefined}
+                    className={`border-t border-gray-gray100 dark:border-gray-gray700${
+                      canOpen ? " cursor-pointer hover:bg-gray-gray50 dark:hover:bg-gray-gray600" : ""
+                    }`}
+                  >
+                    <td className="p-2 text-gray-gray600 dark:text-gray-gray300 whitespace-nowrap">
+                      {date}
+                      {periodStart && date && date < periodStart && (
+                        <span className="ml-1 px-1 rounded text-xs bg-orange-orangeLight2 text-orange-orangeDark1" title="Période antérieure jamais rapportée">
+                          rattrapage
+                        </span>
+                      )}
+                    </td>
+                    <td className="p-2 text-gray-gray700 dark:text-gray-gray100">{rec.name}</td>
+                    {columns.map((col, j) => {
+                      const c = evenementCell(rec, col);
+                      return (
+                        <td key={j} className={`p-2 text-gray-gray600 dark:text-gray-gray300${c.num != null ? " whitespace-nowrap" : ""}`}>
+                          {c.text}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+              {hasTotals && (
+                <tr className="border-t border-gray-gray200 dark:border-gray-gray600 bg-gray-gray50 dark:bg-gray-gray800 font-semibold text-gray-gray700 dark:text-gray-gray100">
+                  <td className="p-2" colSpan={2}>Total</td>
+                  {totals.map((t, j) => (
+                    <td key={j} className="p-2 whitespace-nowrap">{t}</td>
+                  ))}
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </>
+  );
+}
+
 // --- UI: Existing entries list ---
 
 function ExistingEntriesList({ title, table, entries, dateField, montantField, categorieField, descriptionField, fournisseurField, noFactureField, periodStart }) {
@@ -839,6 +986,15 @@ function ExistingEntriesList({ title, table, entries, dateField, montantField, c
 //            else notes (else categorie for revenus)
 //            ${ayant_droit.nom|part|montant}  part = fraction (format the cell as %),
 //                                             montant = max(net, 0) × part
+//   Événements (spectacle canaux, when the Événements table is configured)
+//            ${evenement.date|nom|c1…cN}      one row per event of the period; cN = the
+//                                             columns of evenementsFieldsJson, in order
+//                                             (numbers stay numbers, percent = fraction)
+//            ${evenement_colonne.c1}…         the columns' labels   ${nb_evenements}
+//            ${evenements.vide}               = "": marks the section's other rows (title,
+//                                             total, spacer). With no event, every row
+//                                             carrying an evenement / evenement_colonne /
+//                                             evenements tag is removed.
 
 function readDateForExport(rec, dateField, dateWriteField) {
   const tryRead = (f) => {
@@ -870,7 +1026,7 @@ async function fillCanalReport({
   templateUrl, canalName, period, cfg,
   revenusChoices, revenusByCell, revenusInputs = {},
   revenus: existingRevenus, depenses: existingDepenses, paiements: existingPaiements = [],
-  ayantsDroits, soldePrecedent, comptes = [],
+  ayantsDroits, soldePrecedent, comptes = [], evenements = [],
 }) {
   const {
     depensesDateField, depensesDateWriteField,
@@ -1024,7 +1180,23 @@ async function fillCanalReport({
   if (soldePrecedent <= 0 && totalPaiements === 0) dropPrefixes.push("report", "repartition", "report_ayant");
   else if (soldeReporte <= 0.005 && hasTagPrefix(ws, "repartition")) dropPrefixes.push("repartition", "report_ayant");
   if (soldeFermeture <= 0 || !payables.length) dropPrefixes.push("du", "du_ayant");
-  fillTemplate(ws, { tags, blocks: { depense, revenu, paiement, ayant_droit, report_ayant, du_ayant }, dropPrefixes });
+
+  // Événements section: one row per event; removed altogether when there is none.
+  const evenementCols = evenementsConfigured(cfg) ? parseEvenementsColumns(cfg.evenementsFieldsJson, cfg.evenementsTable).cols : [];
+  const evenement = evenements.map((rec) => {
+    const row = { date: eventDateIso(rec, cfg.evenementsDateField), nom: rec.name };
+    evenementCols.forEach((col, j) => {
+      const c = evenementCell(rec, col);
+      row[`c${j + 1}`] = c.num != null ? c.num : c.text;
+    });
+    return row;
+  });
+  evenementCols.forEach((col, j) => { tags[`evenement_colonne.c${j + 1}`] = col.label; });
+  tags.nb_evenements = evenement.length;
+  tags["evenements.vide"] = "";
+  if (!evenement.length) dropPrefixes.push("evenement", "evenement_colonne", "evenements");
+
+  fillTemplate(ws, { tags, blocks: { depense, revenu, paiement, ayant_droit, report_ayant, du_ayant, evenement }, dropPrefixes });
 
   const parts = ayantsDroits.map((a, i) => ({ key: a.key, nom: a.nom, montant: ayant_droit[i].montant }));
   return { wb, ws, totals: { totalRevenus, totalDepenses, net, aPartager, soldePrecedent, totalPaiements, soldeFermeture }, parts };
@@ -1196,6 +1368,10 @@ function buildEtatFields({ cfg, canalId, artisteId, period, calc, soldeFermeture
   }
   if (artisteId && cfg.etatsArtisteLinkField && !cfg.etatsArtisteLinkField.isComputed) {
     fields[cfg.etatsArtisteLinkField.id] = [{ id: artisteId }];
+  }
+  // Events of the period (spectacle canaux): once linked, later periods leave them out.
+  if (evenementsConfigured(cfg) && cfg.etatsEvenementsLinkField && !cfg.etatsEvenementsLinkField.isComputed) {
+    fields[cfg.etatsEvenementsLinkField.id] = calc.existingEvenements.map((r) => ({ id: r.id }));
   }
   return fields;
 }
@@ -1894,6 +2070,8 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
   const oeuvresRecords = useRecords(oeuvresTable || canauxTable);
   const ayantsRecords = useRecords(ayantsTable || canauxTable);
   const etatsRecords = useRecords(etatsTable || canauxTable);
+  const evenementsOn = evenementsConfigured(cfg);
+  const evenementsRecords = useRecords(evenementsOn ? cfg.evenementsTable : canauxTable);
 
   const columnsConfig = useMemo(
     () => parseColumnsConfig(revenusColumnsJson, depensesColumnsJson),
@@ -2161,15 +2339,22 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
       canalId: selectedCanalId,
       period,
       cfg,
-      records: { revenus: revenusRecords, depenses: depensesRecords, etats: etatsTable ? etatsRecords : null, ayants: ayantsTable ? ayantsRecords : null },
+      records: {
+        revenus: revenusRecords, depenses: depensesRecords, etats: etatsTable ? etatsRecords : null, ayants: ayantsTable ? ayantsRecords : null,
+        evenements: evenementsOn ? evenementsRecords : null,
+      },
       revenusChoices,
       soldeCompteId,
       soldeReporteCompteId,
       paiementCompteIds,
     }),
-    [selectedCanalId, period, cfg, revenusRecords, depensesRecords, etatsTable, etatsRecords, ayantsTable, ayantsRecords, revenusChoices, soldeCompteId, soldeReporteCompteId, paiementCompteIds],
+    [selectedCanalId, period, cfg, revenusRecords, depensesRecords, etatsTable, etatsRecords, ayantsTable, ayantsRecords, evenementsOn, evenementsRecords, revenusChoices, soldeCompteId, soldeReporteCompteId, paiementCompteIds],
   );
   const { currentEtat, existingRevenus, existingDepenses, ayantsDroits } = calc;
+  const evenementsColumns = useMemo(
+    () => parseEvenementsColumns(cfg.evenementsFieldsJson, evenementsOn ? cfg.evenementsTable : null),
+    [cfg.evenementsFieldsJson, cfg.evenementsTable, evenementsOn],
+  );
   const existingRevenusByCell = calc.revenusByCell;
 
   const sumSaisies = (pred) => saisies
@@ -2273,6 +2458,7 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
         revenus: calc.reportRevenus,
         depenses: calc.reportDepenses,
         paiements: calc.existingPaiements,
+        evenements: calc.existingEvenements,
         ayantsDroits,
         soldePrecedent,
         comptes,
@@ -2515,6 +2701,18 @@ function ReportInner({ cfg, fixedCanalId = null, onBack = null, artisteId = null
         {soldeFermeture > 0 && <KpiTile label="Total Due" value={soldeFermeture} accent="blue" />}
       </div>
 
+      {evenementsOn && calc.existingEvenements.length > 0 && (
+        <EvenementsSection
+          table={cfg.evenementsTable}
+          evenements={calc.existingEvenements}
+          dateField={cfg.evenementsDateField}
+          columns={evenementsColumns.cols}
+          missing={evenementsColumns.missing}
+          error={evenementsColumns.error}
+          periodStart={periodStart}
+        />
+      )}
+
       <div className="relative bg-white dark:bg-gray-gray700 rounded-lg shadow-sm p-4 mb-4">
         <div className="absolute top-3 right-3">
           <HelpBadge title="Comment ça marche">
@@ -2747,6 +2945,8 @@ function ArtistApp({ cfg }) {
   // useRecords crashes on null; fall back to a known table when not yet configured.
   const ayantsRecords = useRecords(ayantsTable || canauxTable);
   const etatsRecords = useRecords(etatsTable || canauxTable);
+  const evenementsOn = evenementsConfigured(cfg);
+  const evenementsRecords = useRecords(evenementsOn ? cfg.evenementsTable : canauxTable);
   const oeuvresRecords = useRecords(oeuvresTable || canauxTable);
   const comptes = useComptes(comptesTable, comptesNumeroField, comptesIdentifiantField);
 
@@ -2832,6 +3032,7 @@ function ArtistApp({ cfg }) {
       depenses: depensesRecords,
       etats: etatsTable ? etatsRecords : null,
       ayants: ayantsTable ? ayantsRecords : null,
+      evenements: evenementsOn ? evenementsRecords : null,
     };
     let hidden = 0;
     const out = groups.flatMap((g) => {
@@ -2855,7 +3056,7 @@ function ArtistApp({ cfg }) {
         .sort((a, b) => (a.name || "").localeCompare(b.name || "", "fr"));
     });
     return { rows: out, hiddenCount: hidden };
-  }, [selectedArtistId, projetsByArtist, canauxRecords, revenusRecords, depensesRecords, etatsTable, etatsRecords,
+  }, [selectedArtistId, projetsByArtist, canauxRecords, revenusRecords, depensesRecords, etatsTable, etatsRecords, evenementsOn, evenementsRecords,
     ayantsTable, ayantsRecords, oeuvresTable, oeuvresRecords, templateAttachmentField, period, cfg, revenusChoices,
     soldeCompteId, soldeReporteCompteId, paiementCompteIds, canalMatches, sharedKeys]);
 
@@ -3003,6 +3204,7 @@ function ArtistApp({ cfg }) {
             revenus: r.calc.reportRevenus,
             depenses: r.calc.reportDepenses,
             paiements: r.calc.existingPaiements,
+            evenements: r.calc.existingEvenements,
             ayantsDroits: r.calc.ayantsDroits,
             soldePrecedent: r.calc.soldePrecedent,
             comptes,

@@ -124,6 +124,25 @@ export const linkedIds = (rec, field) => {
   return Array.isArray(v) ? v.map((l) => l.id) : [];
 };
 
+// "YYYY-MM-DD" of an event's date cell ("" when empty). A dateTime is stored in UTC: it is
+// converted to Toronto time, else an evening show lands on the next day. A plain date is
+// read as is.
+const EVENT_TIME_ZONE = "America/Toronto";
+export function eventDateIso(rec, field) {
+  if (!rec || !field) return "";
+  let v = rec.getCellValue(field);
+  if (Array.isArray(v)) v = v.find((x) => x) ?? null;
+  if (v && typeof v === "object" && v.value) v = v.value;
+  if (v == null || v === "") v = rec.getCellValueAsString(field);
+  if (!v) return "";
+  const s = String(v);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const d = new Date(s);
+    if (!isNaN(d)) return d.toLocaleDateString("en-CA", { timeZone: EVENT_TIME_ZONE });
+  }
+  return isoFromParts(parseIsoParts(s));
+}
+
 
 // --- Per-canal period computation (saved Airtable data only) ---
 // Shared by the canal page (which adds its unsaved grid/saisies on top) and the
@@ -138,6 +157,10 @@ export const linkedIds = (rec, field) => {
 //   open     no État dated on or after the period start
 // Open period: unlinked entries of the period, plus rattrapages (older unlinked
 // entries) when the previous État closed the period right before this one.
+//
+// Événements (optional, spectacle canaux): `records.evenements` linked to the canal are
+// listed for the period (`existingEvenements`). They carry no amount (revenus come from
+// the invoice lines), so they never change the solde nor block a clôture.
 // Solde after a period's net (before 52xx payments). A loss is carried in full; a profit
 // first recoups a carried deficit in full, then only the payable ayants-droits' share of
 // the rest is added: the non-payable ones (e.g. the producer) are never paid in 52xx, so
@@ -161,6 +184,7 @@ export function computeCanalPeriod({ canalId, period, cfg, records, revenusChoic
     depensesCategorieField, depensesEtatLinkField,
     ayantsTable, ayantsCanalLinkField, ayantsNomField, ayantsPartField, ayantsNonPayableField,
     etatsTable, etatsCanalLinkField, etatsDateField, etatsFermetureField,
+    evenementsCanalLinkField, evenementsDateField, etatsEvenementsLinkField,
   } = cfg;
 
   const etats = !etatsTable || !etatsCanalLinkField || !etatsDateField || !records.etats ? [] : records.etats
@@ -221,6 +245,43 @@ export function computeCanalPeriod({ canalId, period, cfg, records, revenusChoic
   const allDepenses = filterEntries(records.depenses, depensesCanalLinkField, depensesEtatLinkField, [depensesDateField, depensesDateWriteField]);
   const existingDepenses = allDepenses.filter((rec) => !isPaiement(rec));
   const existingPaiements = allDepenses.filter(isPaiement);
+
+  // Événements of the canal, sorted by date. Same rules as the entries, the link being read
+  // on the État (`etatsEvenementsLinkField`, written at clôture): a closed period shows the
+  // events of its État(s); an open one shows the period's events linked to no État, plus
+  // older ones as rattrapages. By date only when the link isn't configured, or when the
+  // period's États hold no event at all (closed before events were linked).
+  let existingEvenements = [];
+  if (records.evenements && canalId && evenementsCanalLinkField && evenementsDateField) {
+    const etatsOfEvent = new Map();
+    if (etatsEvenementsLinkField) {
+      for (const e of etats) {
+        for (const id of linkedIds(e.rec, etatsEvenementsLinkField)) {
+          if (!etatsOfEvent.has(id)) etatsOfEvent.set(id, []);
+          etatsOfEvent.get(id).push(e.rec.id);
+        }
+      }
+    }
+    const reportedHasEvents = [...etatsOfEvent.values()].some((ids) => ids.some((id) => reportedEtatIds.has(id)));
+    const byDateOnly = !etatsEvenementsLinkField || (status !== "open" && !reportedHasEvents);
+    existingEvenements = records.evenements
+      .filter((rec) => linksTo(rec, evenementsCanalLinkField, canalId))
+      .map((rec) => ({ rec, date: eventDateIso(rec, evenementsDateField) }))
+      .filter(({ rec, date }) => {
+        if (!date) return false;
+        const inPeriod = date >= period.start && date <= period.end;
+        if (byDateOnly) return inPeriod;
+        const etat = etatsOfEvent.get(rec.id) || [];
+        if (status !== "open") {
+          if (!etat.some((id) => reportedEtatIds.has(id))) return false;
+          return status === "partial" || currentEtatInside || inPeriod;
+        }
+        if (etat.length > 0) return false;
+        return inPeriod || (date < period.start && acceptsRattrapages);
+      })
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((e) => e.rec);
+  }
 
   // Map saved revenus onto grid cells: { month: { colId: amount } }. A record matches a
   // column by its Notes label, falling back to its Compte link. `gridIds` = records
@@ -286,7 +347,7 @@ export function computeCanalPeriod({ canalId, period, cfg, records, revenusChoic
 
   return {
     status, previousEtat, currentEtat, innerEtats, orphanCount,
-    existingRevenus, existingDepenses, existingPaiements, revenusByCell, gridIds, ayantsDroits,
+    existingRevenus, existingDepenses, existingPaiements, existingEvenements, revenusByCell, gridIds, ayantsDroits,
     // Entries listed in the Excel report (grid and solde entries are shown elsewhere).
     reportRevenus: existingRevenus.filter((r) => !gridIds.has(r.id) && !isSoldeEntry(r)),
     reportDepenses: existingDepenses.filter((r) => !isSoldeReporteEntry(r)),
