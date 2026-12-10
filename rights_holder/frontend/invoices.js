@@ -1,14 +1,14 @@
 // Ayant-droit invoices built from the États de compte (closed periods). Pure
 // functions: no Airtable writes here.
 //
-// Each État dated in the period with a positive solde (Solde soumis) owes every payable
+// Each État with a positive solde (Solde soumis), whatever its date, owes every payable
 // ayant-droit of its canal: solde × part / sum of the payable parts (= the report's
-// Total dû). One facture per Organisme × period, one Dépense line per État (compte
+// Total dû). One facture per Organisme for the États ticked at creation, one Dépense line per État (compte
 // compteAyant, e.g. 5201, unless the canal's code_canal is a key of comptesParCodeJson,
 // e.g. {"-SD":"5202"}). The facture is linked to its États
 // (État « Factures » field): an État is invoiced for an Organisme once one of its
 // linked factures belongs to that Organisme.
-import { linkedIds, parseIsoParts, isoFromParts } from "./canalPeriod";
+import { linkedIds, parseIsoParts, isoFromParts, MONTHS_FR } from "./canalPeriod";
 
 // comptesParCodeJson: {"code_canal": "numero_compte", …}, e.g. {"-SD":"5202","-QC":"5203"}.
 // Returns [{ code, numero }] (codes trimmed); on invalid JSON, [] with an `error` property.
@@ -28,17 +28,27 @@ export function parseComptesParCode(raw) {
 
 export const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
 
-// Numéro de facture = "{no} - {Organisme} - {period.key}", e.g. "1234 - Artiste Inc. - 2026-H1",
+// Period of a facture, from the dates of its États: "2026-10" (one month) or
+// "2026-09 à 2026-10" (several), and its label "octobre 2026" / "septembre 2026 – octobre 2026".
+const monthsOf = (dates) => [...new Set((dates || []).filter(Boolean).map((d) => d.slice(0, 7)))].sort();
+const monthLabel = (ym) => `${MONTHS_FR[Number(ym.slice(5, 7)) - 1].toLowerCase()} ${ym.slice(0, 4)}`;
+export function periodKeyOf(dates) {
+  const m = monthsOf(dates);
+  return !m.length ? "" : m.length === 1 ? m[0] : `${m[0]} à ${m[m.length - 1]}`;
+}
+export function periodLabelOf(dates) {
+  const m = monthsOf(dates);
+  return !m.length ? "" : m.length === 1 ? monthLabel(m[0]) : `${monthLabel(m[0])} – ${monthLabel(m[m.length - 1])}`;
+}
+
+// Numéro de facture = "{no} - {Organisme} - {période}", e.g. "1234 - Artiste Inc. - 2026-10",
 // where {no} is the Factures autonumber. It only exists once the record is created, so the
 // facture is created with PENDING_NO in its place and the number is completed afterwards.
 export const PENDING_NO = "…";
-export const invoiceNumero = (period, nom, no = PENDING_NO) => `${no} - ${String(nom || "").trim() || "Ayant-droit"} - ${period.key}`;
+export const invoiceNumero = (periodKey, nom, no = PENDING_NO) =>
+  [no, String(nom || "").trim() || "Ayant-droit", periodKey].filter(Boolean).join(" - ");
 export const isPendingNumero = (numero) => numero.startsWith(`${PENDING_NO} - `);
 export const completeNumero = (numero, no) => `${no}${numero.slice(PENDING_NO.length)}`;
-
-// Factures of a period: "… - 2026-H1" (current format) or "AD-2026-H1-…" (older ones).
-export const isPeriodNumero = (numero, period) =>
-  numero.endsWith(` - ${period.key}`) || numero.startsWith(`AD-${period.key}-`);
 
 export function todayIso() {
   const d = new Date();
@@ -77,15 +87,14 @@ export function ayantsByCanal(ayantsRecords, cfg) {
   return m;
 }
 
-// What each Organisme is owed from the period's États not yet invoiced to it.
+// What each Organisme is owed from the États not yet invoiced to it (any date).
 //   candidates  [{ orgId, nom, lines: [{ etatId, etatDate, canalId, canalName, code, solde, part, montant }], total }]
 //   unlinked    ayants-droits whose name isn't an Organisme link (can't be invoiced)
-export function buildCandidates({ cfg, period, etatsRecords, ayants, canalById, orgByFactureId }) {
+export function buildCandidates({ cfg, etatsRecords, ayants, canalById, orgByFactureId }) {
   const byOrg = new Map();
   const unlinked = [];
   for (const etat of etatsRecords || []) {
     const date = etatDate(etat, cfg);
-    if (!date || date < period.start || date > period.end) continue;
     const solde = Number(etat.getCellValue(cfg.etatsFermetureField)) || 0;
     if (solde <= 0.005) continue;
     const canalId = linkedIds(etat, cfg.etatsCanalLinkField)[0];
@@ -109,7 +118,7 @@ export function buildCandidates({ cfg, period, etatsRecords, ayants, canalById, 
     }
   }
   const candidates = [...byOrg.values()]
-    .map((o) => ({ ...o, lines: o.lines.sort((x, y) => x.canalName.localeCompare(y.canalName, "fr") || x.etatDate.localeCompare(y.etatDate)) }))
+    .map((o) => ({ ...o, lines: o.lines.sort((x, y) => x.etatDate.localeCompare(y.etatDate) || x.canalName.localeCompare(y.canalName, "fr")) }))
     .sort((x, y) => x.nom.localeCompare(y.nom, "fr"));
   return { candidates, unlinked };
 }

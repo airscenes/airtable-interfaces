@@ -57,7 +57,16 @@ export function InvoicePdf({ data }) {
           <View />
           <View style={styles.headerRight}>
             <Text style={styles.title}>FACTURE AUTO-GÉNÉRÉE</Text>
-            <Text style={styles.meta}>No {data.numero}</Text>
+            {/* "5667 - JoFresh - 2026-10" → the autonumber on its own line, the rest below. */}
+            {(() => {
+              const [no, ...rest] = String(data.numero || "").split(" - ");
+              return (
+                <>
+                  <Text style={styles.meta}>Numéro de facture : {no}</Text>
+                  {rest.length > 0 && <Text style={styles.meta}>{rest.join(" - ")}</Text>}
+                </>
+              );
+            })()}
             <Text style={styles.meta}>Date : {data.date}</Text>
             <Text style={styles.meta}>Période : {data.periodLabel}</Text>
           </View>
@@ -86,7 +95,8 @@ export function InvoicePdf({ data }) {
           </View>
           {data.lines.map((l, i) => (
             <View key={i} style={styles.tr} wrap={false}>
-              <Text style={styles.cCanal}>{l.canalName}{l.etatDate ? `  (état du ${l.etatDate})` : ""}</Text>
+              {/* "27000-R | SURVIVANT - Souldia | Enregistrement Sonore" → drop the canal type after the last "|". */}
+              <Text style={styles.cCanal}>{String(l.canalName || "").split(" | ").slice(0, 2).join(" | ")}</Text>
               <Text style={styles.cPart}>{l.part == null ? "" : fmtPct(l.part)}</Text>
               <Text style={styles.cMontant}>{fmt(l.montant)}</Text>
             </View>

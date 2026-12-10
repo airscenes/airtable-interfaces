@@ -8,20 +8,21 @@ import {
 import { FieldType } from "@airtable/blocks/interface/models";
 import { pdf } from "@react-pdf/renderer";
 import {
-  MONTHS_FR, buildPeriod, defaultPeriodSelection, linkedIds,
+  MONTHS_FR, linkedIds,
   useComptes, compteIdByCode,
 } from "./canalPeriod";
 import {
   buildCandidates, ayantsByCanal, firstLinkedId, etatDate,
-  factureFields, ligneFields, invoiceNumero, isPendingNumero, completeNumero, isPeriodNumero, todayIso, round2, parseComptesParCode, taxesChoice,
+  factureFields, ligneFields, invoiceNumero, isPendingNumero, completeNumero, periodKeyOf, periodLabelOf, todayIso, round2, parseComptesParCode, taxesChoice,
 } from "./invoices";
 import { InvoicePdf } from "./invoicePdf";
 import "./style.css";
 
-// Ayant-droit invoices (« Paiements aux ayants-droits »). From the États de compte of a
-// period (closed in artist_report), creates one expense facture per Organisme with one
-// Dépense line per État (solde × part), lists the period's factures with their
-// Facturé / Payé tags (from Statut) and downloads each one as a PDF.
+// Ayant-droit invoices (« Paiements aux ayants-droits »). From the États de compte not yet
+// invoiced (closed in artist_report, any date), creates one expense facture per Organisme
+// with one Dépense line per ticked État (solde × part), lists the ayant-droit factures
+// (filterable by the year / month of their États) with their Facturé / Payé tags (from
+// Statut) and downloads each one as a PDF.
 
 const fmtCurrency = (v) =>
   v == null || (typeof v === "number" && isNaN(v))
@@ -200,26 +201,6 @@ const REQUIRED = [
 
 // --- Small UI pieces ---
 
-function SegmentedButtons({ options, value, onChange }) {
-  return (
-    <div className="flex border border-gray-gray200 dark:border-gray-gray600 rounded overflow-hidden">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          onClick={() => onChange(o.value)}
-          className={`px-3 py-1.5 text-base ${
-            value === o.value
-              ? "bg-blue-blue text-white"
-              : "bg-white dark:bg-gray-gray700 text-gray-gray700 dark:text-gray-gray100"
-          }`}
-        >
-          {o.label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function SelectWithArrow({ value, onChange, children }) {
   return (
     <div className="relative">
@@ -239,35 +220,19 @@ function SelectWithArrow({ value, onChange, children }) {
   );
 }
 
-function PeriodPicker({ value, onChange }) {
-  const now = new Date().getFullYear();
-  const years = [];
-  for (let y = now - 4; y <= now + 1; y++) years.push(y);
+// Display filter of the list: year and month of the factures' États (0 = all).
+function ListFilter({ value, onChange, years }) {
   const set = (patch) => onChange({ ...value, ...patch });
   return (
-    <div className="flex items-center gap-4 flex-wrap">
-      <SegmentedButtons
-        options={[{ value: "month", label: "Mois" }, { value: "half", label: "Semestre" }]}
-        value={value.granularity}
-        onChange={(granularity) => set({ granularity })}
-      />
-      <label className="flex items-center gap-2 text-base">
-        <span className="text-gray-gray600 dark:text-gray-gray300">Année</span>
-        <SelectWithArrow value={value.year} onChange={(year) => set({ year })}>
-          {years.map((y) => <option key={y} value={y}>{y}</option>)}
-        </SelectWithArrow>
-      </label>
-      {value.granularity === "month" ? (
-        <SelectWithArrow value={value.month} onChange={(month) => set({ month })}>
-          {MONTHS_FR.map((name, i) => <option key={name} value={i + 1}>{name}</option>)}
-        </SelectWithArrow>
-      ) : (
-        <SegmentedButtons
-          options={[{ value: "H1", label: "Janvier – Juin" }, { value: "H2", label: "Juillet – Décembre" }]}
-          value={value.half}
-          onChange={(half) => set({ half })}
-        />
-      )}
+    <div className="flex items-center gap-2 flex-wrap">
+      <SelectWithArrow value={value.year} onChange={(year) => set({ year })}>
+        <option value={0}>Toutes les années</option>
+        {years.map((y) => <option key={y} value={y}>{y}</option>)}
+      </SelectWithArrow>
+      <SelectWithArrow value={value.month} onChange={(month) => set({ month })}>
+        <option value={0}>Tous les mois</option>
+        {MONTHS_FR.map((name, i) => <option key={name} value={i + 1}>{name}</option>)}
+      </SelectWithArrow>
     </div>
   );
 }
@@ -334,27 +299,44 @@ const num = (rec, field) => (rec && field ? Number(rec.getCellValue(field)) || 0
 
 // --- Create modal ---
 
-function CreateModal({ period, candidates, unlinked, warnings, onCancel, onCreate, busy }) {
-  const [checked, setChecked] = useState(() => new Set(candidates.map((c) => c.orgId)));
+function CreateModal({ candidates, unlinked, warnings, onCancel, onCreate, busy }) {
+  // Ticked États, keyed "orgId|etatId". Nothing ticked by default: the list holds every
+  // État not yet invoiced, whatever its date.
+  const key = (c, l) => `${c.orgId}|${l.etatId}`;
+  const [checked, setChecked] = useState(() => new Set());
   const [open, setOpen] = useState(() => new Set());
-  const toggle = (set, setter, id) => {
-    const next = new Set(set);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    setter(next);
+  const allKeys = candidates.flatMap((c) => c.lines.map((l) => key(c, l)));
+  const setKeys = (keys, on) => {
+    const next = new Set(checked);
+    keys.forEach((k) => (on ? next.add(k) : next.delete(k)));
+    setChecked(next);
   };
-  const selected = candidates.filter((c) => checked.has(c.orgId));
+  const toggleOpen = (id) => {
+    const next = new Set(open);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setOpen(next);
+  };
+  // One facture per Organisme with its ticked États.
+  const selected = candidates
+    .map((c) => {
+      const lines = c.lines.filter((l) => checked.has(key(c, l)));
+      return { ...c, lines, total: round2(lines.reduce((s, l) => s + l.montant, 0)) };
+    })
+    .filter((c) => c.lines.length > 0);
   const total = selected.reduce((s, c) => s + c.total, 0);
+  const nEtats = selected.reduce((s, c) => s + c.lines.length, 0);
+  const allChecked = allKeys.length > 0 && allKeys.every((k) => checked.has(k));
 
   return (
     <div className="fixed inset-0 z-30 bg-black/40 flex items-start justify-center p-4 overflow-auto">
       <div className="bg-white dark:bg-gray-gray700 rounded-lg shadow-xl w-full max-w-3xl mt-8">
         <div className="p-4 border-b border-gray-gray200 dark:border-gray-gray600">
           <h2 className="text-xl font-display font-bold text-gray-gray700 dark:text-gray-gray100">
-            Créer les factures — {period.shortLabel}
+            Créer les factures
           </h2>
           <p className="text-base text-gray-gray500 dark:text-gray-gray300 mt-1">
-            États de compte de la période pas encore facturés : une facture par ayant-droit, une ligne par état de compte
-            (solde × part). Date de la facture : aujourd&apos;hui.
+            États de compte pas encore facturés. Cochez ceux à facturer : une facture par ayant-droit,
+            une ligne par état de compte (solde × part). Date de la facture : aujourd&apos;hui.
           </p>
         </div>
 
@@ -363,44 +345,58 @@ function CreateModal({ period, candidates, unlinked, warnings, onCancel, onCreat
             <div key={w} className="text-base p-2 rounded bg-orange-orangeLight2 text-orange-orangeDark1">{w}</div>
           ))}
           {candidates.length === 0 && (
-            <p className="text-base text-gray-gray500">Rien à facturer : aucun état de compte de la période avec un solde positif qui n&apos;est pas déjà facturé.</p>
+            <p className="text-base text-gray-gray500">Rien à facturer : aucun état de compte avec un solde positif qui n&apos;est pas déjà facturé.</p>
           )}
-          {candidates.length > 1 && (
+          {allKeys.length > 1 && (
             <label className="flex items-center gap-2 text-base">
-              <input
-                type="checkbox"
-                checked={selected.length === candidates.length}
-                onChange={() => setChecked(selected.length === candidates.length ? new Set() : new Set(candidates.map((c) => c.orgId)))}
-              />
+              <input type="checkbox" checked={allChecked} onChange={() => setKeys(allKeys, !allChecked)} />
               Tout cocher
             </label>
           )}
-          {candidates.map((c) => (
-            <div key={c.orgId} className="border border-gray-gray200 dark:border-gray-gray600 rounded">
-              <div className="flex items-center gap-3 p-2">
-                <input type="checkbox" checked={checked.has(c.orgId)} onChange={() => toggle(checked, setChecked, c.orgId)} />
-                <button className="flex-1 text-left text-base font-medium text-gray-gray700 dark:text-gray-gray100" onClick={() => toggle(open, setOpen, c.orgId)}>
-                  {open.has(c.orgId) ? "▾" : "▸"} {c.nom}
-                  <span className="ml-2 text-sm text-gray-gray400">{c.lines.length} état{c.lines.length > 1 ? "s" : ""} de compte</span>
-                </button>
-                <span className="text-base font-semibold">{fmtCurrency(c.total)}</span>
+          {candidates.map((c) => {
+            const keys = c.lines.map((l) => key(c, l));
+            const n = keys.filter((k) => checked.has(k)).length;
+            const sel = selected.find((x) => x.orgId === c.orgId);
+            return (
+              <div key={c.orgId} className="border border-gray-gray200 dark:border-gray-gray600 rounded">
+                <div className="flex items-center gap-3 p-2">
+                  <input
+                    type="checkbox"
+                    checked={n === keys.length}
+                    ref={(el) => { if (el) el.indeterminate = n > 0 && n < keys.length; }}
+                    onChange={() => setKeys(keys, n < keys.length)}
+                  />
+                  <button className="flex-1 text-left text-base font-medium text-gray-gray700 dark:text-gray-gray100" onClick={() => toggleOpen(c.orgId)}>
+                    {open.has(c.orgId) ? "▾" : "▸"} {c.nom}
+                    <span className="ml-2 text-sm text-gray-gray400">
+                      {n}/{c.lines.length} état{c.lines.length > 1 ? "s" : ""} de compte · {periodLabelOf(c.lines.map((l) => l.etatDate))}
+                    </span>
+                  </button>
+                  <span className="text-base font-semibold">{fmtCurrency(sel ? sel.total : 0)}</span>
+                </div>
+                {open.has(c.orgId) && (
+                  <table className="w-full text-sm mb-2">
+                    <tbody>
+                      {c.lines.map((l) => {
+                        const k = key(c, l);
+                        return (
+                          <tr key={l.etatId} className="text-gray-gray600 dark:text-gray-gray300">
+                            <td className="pl-8 py-1 w-6">
+                              <input type="checkbox" checked={checked.has(k)} onChange={() => setKeys([k], !checked.has(k))} />
+                            </td>
+                            <td className="py-1">{l.canalName}{l.code ? ` (${l.code})` : ""}</td>
+                            <td className="whitespace-nowrap">État du {l.etatDate || "?"}</td>
+                            <td className="text-right whitespace-nowrap">{fmtCurrency(l.solde)} × {fmtPct(l.part)}</td>
+                            <td className="text-right pr-3 whitespace-nowrap">{fmtCurrency(l.montant)}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
               </div>
-              {open.has(c.orgId) && (
-                <table className="w-full text-sm mb-2">
-                  <tbody>
-                    {c.lines.map((l) => (
-                      <tr key={l.etatId} className="text-gray-gray600 dark:text-gray-gray300">
-                        <td className="pl-10 py-1">{l.canalName}{l.code ? ` (${l.code})` : ""}</td>
-                        <td>État du {l.etatDate}</td>
-                        <td className="text-right">{fmtCurrency(l.solde)} × {fmtPct(l.part)}</td>
-                        <td className="text-right pr-3">{fmtCurrency(l.montant)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          ))}
+            );
+          })}
           {unlinked.length > 0 && (
             <details className="text-base text-red-redDark1">
               <summary className="cursor-pointer">{unlinked.length} ayant(s)-droit(s) sans organisme lié (exclus)</summary>
@@ -413,7 +409,7 @@ function CreateModal({ period, candidates, unlinked, warnings, onCancel, onCreat
 
         <div className="p-4 border-t border-gray-gray200 dark:border-gray-gray600 flex items-center justify-between gap-3">
           <span className="text-base text-gray-gray600 dark:text-gray-gray300">
-            {selected.length} facture{selected.length > 1 ? "s" : ""} · {fmtCurrency(total)}
+            {selected.length} facture{selected.length > 1 ? "s" : ""} · {nEtats} état{nEtats > 1 ? "s" : ""} · {fmtCurrency(total)}
           </span>
           <div className="flex gap-2">
             <button className="px-3 py-1.5 text-base rounded border border-gray-gray200 dark:border-gray-gray600" onClick={onCancel} disabled={busy}>
@@ -474,8 +470,8 @@ function RightsApp({ cfg }) {
   const contactMissing = !contactOptions.some((c) => c.id === contactId);
   const comptes = useComptes(comptesTable, comptesNumeroField, null);
 
-  const [periodSel, setPeriodSel] = useState(defaultPeriodSelection);
-  const period = useMemo(() => buildPeriod(periodSel), [periodSel]);
+  // Display filter only (year / month of the factures' États, 0 = all): creation ignores it.
+  const [filter, setFilter] = useState({ year: 0, month: 0 });
   const [expanded, setExpanded] = useState(() => new Set());
   const [selectedIds, setSelectedIds] = useState(() => new Set());
   const [showCreate, setShowCreate] = useState(false);
@@ -541,22 +537,28 @@ function RightsApp({ cfg }) {
     return m;
   }, [etatsRecords, etatsFacturesLinkField]);
 
-  // Factures of the period, recognised by their number.
-  const rows = useMemo(() => {
+  // Ayant-droit factures: those linked from an État de compte, plus the older "AD-…" ones.
+  const allRows = useMemo(() => {
     return (facturesRecords || [])
-      .filter((rec) => isPeriodNumero(str(rec, facturesNumeroField), period))
+      .filter((rec) => etatsByFacture.has(rec.id) || str(rec, facturesNumeroField).startsWith("AD-"))
       .map((rec) => {
         const lines = linesByFacture.get(rec.id) || [];
         const statut = str(rec, facturesStatutField);
         const total = facturesTotalField ? num(rec, facturesTotalField) : lines.reduce((s, l) => s + num(l, depensesMontantField), 0);
+        const numero = str(rec, facturesNumeroField);
+        const etatDates = (etatsByFacture.get(rec.id) || []).map((e) => etatDate(e, cfg)).filter(Boolean);
         return {
           rec,
-          numero: str(rec, facturesNumeroField),
+          numero,
           orgId: firstLinkedId(rec, facturesOrganismeField),
           organisme: str(rec, facturesOrganismeField),
           date: str(rec, facturesDateField),
           lines,
           canalIds: [...new Set(lines.flatMap((l) => linkedIds(l, depensesCanalLinkField)))],
+          etatMonths: new Set(etatDates.map((d) => d.slice(0, 7))),
+          // Period covered = the months of its États (older factures: the end of their number).
+          periodLabel: periodLabelOf(etatDates) || numero.split(" - ").pop(),
+          periodKey: periodKeyOf(etatDates),
           total,
           statut,
           // Everything comes from Statut: created → Facturé (PDF) → Payée.
@@ -565,10 +567,19 @@ function RightsApp({ cfg }) {
           hasPdf: !!facturesAttachmentField && (rec.getCellValue(facturesAttachmentField) || []).length > 0,
         };
       })
-      .sort((a, b) => a.organisme.localeCompare(b.organisme, "fr"));
-  }, [period, facturesRecords, linesByFacture, facturesNumeroField, facturesStatutField, statutPayeValue,
+      // Newest first.
+      .sort((a, b) => b.date.localeCompare(a.date) || a.organisme.localeCompare(b.organisme, "fr"));
+  }, [cfg, facturesRecords, etatsByFacture, linesByFacture, facturesNumeroField, facturesStatutField, statutPayeValue,
     facturesTotalField, facturesOrganismeField, facturesDateField, facturesAttachmentField,
     depensesMontantField, depensesCanalLinkField, statutCreeValue]);
+
+  const filterYears = useMemo(() => [...new Set(allRows.flatMap((r) => [...r.etatMonths].map((m) => Number(m.slice(0, 4)))))]
+    .sort((a, b) => b - a), [allRows]);
+  const rows = useMemo(() => allRows.filter((r) => {
+    if (!filter.year && !filter.month) return true;
+    return [...r.etatMonths].some((m) =>
+      (!filter.year || Number(m.slice(0, 4)) === filter.year) && (!filter.month || Number(m.slice(5, 7)) === filter.month));
+  }), [allRows, filter]);
 
   // Complete the Numéro de facture of the factures just created ("… - Org - 2026-H1") once
   // Airtable has given them their autonumber. Also fixes any left pending by a closed tab.
@@ -599,8 +610,8 @@ function RightsApp({ cfg }) {
   }, [rows]);
 
   const calc = useMemo(() => (!showCreate ? null : buildCandidates({
-    cfg, period, etatsRecords, ayants, canalById, orgByFactureId,
-  })), [showCreate, cfg, period, etatsRecords, ayants, canalById, orgByFactureId]);
+    cfg, etatsRecords, ayants, canalById, orgByFactureId,
+  })), [showCreate, cfg, etatsRecords, ayants, canalById, orgByFactureId]);
 
   const createWarnings = useMemo(() => {
     const w = [];
@@ -637,7 +648,7 @@ function RightsApp({ cfg }) {
       for (let i = 0; i < selected.length; i += 50) {
         const chunk = selected.slice(i, i + 50);
         const ids = await facturesTable.createRecordsAsync(chunk.map((candidate) => ({
-          fields: factureFields({ cfg, numero: invoiceNumero(period, candidate.nom), candidate, date, contactId }),
+          fields: factureFields({ cfg, numero: invoiceNumero(periodKeyOf(candidate.lines.map((l) => l.etatDate)), candidate.nom), candidate, date, contactId }),
         })));
         const lignes = chunk.flatMap((candidate, k) => candidate.lines.map((line) => ({
           fields: ligneFields({
@@ -697,7 +708,7 @@ function RightsApp({ cfg }) {
     return {
       numero: row.numero,
       date: row.date || todayIso(),
-      periodLabel: period.shortLabel,
+      periodLabel: row.periodLabel,
       organisme: row.organisme,
       client: clientOf(row.canalIds),
       adresse: str(row.rec, facturesAdresseField).trim() || str(org, orgAdresseField).trim(),
@@ -713,7 +724,7 @@ function RightsApp({ cfg }) {
     };
   };
   // File name = the Numéro de facture, e.g. "1234 - Artiste Inc. - 2026-H1.pdf".
-  const pdfName = (row) => `${safeFileName(row.numero || `Facture ${row.organisme} ${period.fileLabel}`)}.pdf`;
+  const pdfName = (row) => `${safeFileName(row.numero || `Facture ${row.organisme} ${row.periodKey}`)}.pdf`;
 
   // Facturé: only moves forward from the creation status (never downgrades a paid one).
   const markFactured = async (list) => {
@@ -743,7 +754,7 @@ function RightsApp({ cfg }) {
           used.add(name);
           zip.file(name, await pdf(<InvoicePdf data={pdfData(row)} />).toBlob());
         }
-        downloadBlob(await zip.generateAsync({ type: "blob" }), `Factures_ayants-droits_${period.fileLabel}.zip`);
+        downloadBlob(await zip.generateAsync({ type: "blob" }), `Factures_ayants-droits_${todayIso()}.zip`);
       }
       await markFactured(list);
       setSelectedIds(new Set());
@@ -802,7 +813,7 @@ function RightsApp({ cfg }) {
       </div>
 
       <div className="flex items-center justify-between gap-4 flex-wrap mb-4">
-        <PeriodPicker value={periodSel} onChange={(v) => { setPeriodSel(v); setExpanded(new Set()); setSelectedIds(new Set()); }} />
+        <ListFilter value={filter} years={filterYears} onChange={(v) => { setFilter(v); setSelectedIds(new Set()); }} />
         <div className="flex gap-5 flex-wrap">
           <Total label="Total dû" value={totals.du} />
           <Total label="Total impayé" value={totals.impaye} />
@@ -831,7 +842,6 @@ function RightsApp({ cfg }) {
               <th className="p-2 w-6" />
               <th className="p-2">Période</th>
               <th className="p-2">Ayant-droit</th>
-              <th className="p-2">Canaux</th>
               <th className="p-2 text-right">Montant</th>
               <th className="p-2">Statut</th>
               <th className="p-2">No facture</th>
@@ -840,7 +850,7 @@ function RightsApp({ cfg }) {
           </thead>
           <tbody>
             {rows.length === 0 && (
-              <tr><td colSpan={9} className="p-6 text-center text-gray-gray400">Aucune facture d&apos;ayant-droit pour {period.shortLabel}.</td></tr>
+              <tr><td colSpan={8} className="p-6 text-center text-gray-gray400">Aucune facture d&apos;ayant-droit{filter.year || filter.month ? " pour ce filtre" : ""}.</td></tr>
             )}
             {rows.map((r) => {
               const isOpen = expanded.has(r.rec.id);
@@ -855,11 +865,8 @@ function RightsApp({ cfg }) {
                       <input type="checkbox" checked={selectedIds.has(r.rec.id)} onChange={() => toggleIn(selectedIds, setSelectedIds, r.rec.id)} />
                     </td>
                     <td className="p-2 text-gray-gray400">{isOpen ? "▾" : "▸"}</td>
-                    <td className="p-2 whitespace-nowrap">{period.shortLabel}</td>
+                    <td className="p-2 whitespace-nowrap">{r.periodLabel}</td>
                     <td className="p-2 font-medium">{r.organisme || "—"}</td>
-                    <td className="p-2 text-sm text-gray-gray500 dark:text-gray-gray300">
-                      {r.canalIds.map((id) => canalById.get(id)?.name || "?").join(", ")}
-                    </td>
                     <td className="p-2 text-right whitespace-nowrap font-semibold">{fmtCurrency(r.total)}</td>
                     <td className="p-2">
                       <div className="flex flex-col gap-1 items-start">
@@ -875,7 +882,7 @@ function RightsApp({ cfg }) {
                   {isOpen && (
                     <tr className="bg-gray-gray50 dark:bg-gray-gray800">
                       <td colSpan={2} />
-                      <td colSpan={7} className="p-2">
+                      <td colSpan={6} className="p-2">
                         <table className="w-full text-sm">
                           <thead>
                             <tr className="text-left text-gray-gray500 dark:text-gray-gray300">
@@ -928,7 +935,6 @@ function RightsApp({ cfg }) {
 
       {showCreate && calc && (
         <CreateModal
-          period={period}
           candidates={calc.candidates}
           unlinked={calc.unlinked}
           warnings={createWarnings}
