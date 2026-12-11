@@ -103,7 +103,8 @@ export function useComptesById(comptesTable, numeroField) {
 
 // Every dépense linked to the canal (no date filter), kept when its compte falls in one
 // of the type's categories. Not configured → every dépense of the canal, category "—".
-// Returns { lignes, categories: [{ name, total, comptes: [{ name, code, total }] }], total, horsFiltre }.
+// Returns { lignes, categories: [{ name, total, comptes: [{ name, code, total, lignes }] }], total, horsFiltre }.
+// Lines are sorted by date (undated last); comptes by code within a category.
 export function getCanalDepenses({ canalId, type, records, cfg, comptesById, rules }) {
   const categories = rules.configured ? categoriesForType(rules, type) : null;
   const lignes = [];
@@ -134,7 +135,7 @@ export function getCanalDepenses({ canalId, type, records, cfg, comptesById, rul
       categorie,
     });
   }
-  lignes.sort((a, b) => (a.code ?? 1e9) - (b.code ?? 1e9) || a.date.localeCompare(b.date));
+  lignes.sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999") || (a.code ?? 1e9) - (b.code ?? 1e9));
 
   const catOrder = categories ? categories.map((c) => c.name) : ["—"];
   const byCat = new Map(catOrder.map((n) => [n, { name: n, total: 0, comptes: new Map() }]));
@@ -142,12 +143,16 @@ export function getCanalDepenses({ canalId, type, records, cfg, comptesById, rul
     const cat = byCat.get(l.categorie);
     cat.total += l.montant;
     const key = l.compte;
-    const c = cat.comptes.get(key) || { name: l.compte, code: l.code, total: 0 };
+    const c = cat.comptes.get(key) || { name: l.compte, code: l.code, total: 0, lignes: [] };
     c.total += l.montant;
+    c.lignes.push(l);
     cat.comptes.set(key, c);
   }
   const cats = Array.from(byCat.values())
     .filter((c) => c.comptes.size > 0)
-    .map((c) => ({ ...c, comptes: Array.from(c.comptes.values()) }));
+    .map((c) => ({
+      ...c,
+      comptes: Array.from(c.comptes.values()).sort((a, b) => (a.code ?? 1e9) - (b.code ?? 1e9) || a.name.localeCompare(b.name)),
+    }));
   return { lignes, categories: cats, total: lignes.reduce((s, l) => s + l.montant, 0), horsFiltre };
 }

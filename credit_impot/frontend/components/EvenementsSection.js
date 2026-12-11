@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { expandRecord, useRecords } from "@airtable/blocks/interface/ui";
 import { FieldType } from "@airtable/blocks/interface/models";
 import { PaperclipIcon } from "@phosphor-icons/react";
@@ -52,7 +52,7 @@ function ContratLinks({ record, field }) {
 
 // Événements linked to the canal (Spectacle credits), sorted by date, kept to the credit's
 // phase (Date début / fin de la phase, each bound optional). Click → expanded record.
-export default function EvenementsSection({ base, cfg, canalId, record }) {
+export default function EvenementsSection({ base, cfg, canalId, record, onCount }) {
   if (!cfg.evenementsTable || !cfg.evCanalField) {
     return (
       <Message title="Événements non configurés">
@@ -61,10 +61,11 @@ export default function EvenementsSection({ base, cfg, canalId, record }) {
     );
   }
   if (!canalId) return <Message>Aucun canal lié à cette ligne.</Message>;
-  return <EvenementsContent base={base} cfg={cfg} canalId={canalId} record={record} />;
+  return <EvenementsContent base={base} cfg={cfg} canalId={canalId} record={record} onCount={onCount} />;
 }
 
-function EvenementsContent({ base, cfg, canalId, record }) {
+// onCount(n): number of dated events within the phase, for the block header.
+function EvenementsContent({ base, cfg, canalId, record, onCount }) {
   const records = useRecords(cfg.evenementsTable);
   const [showAll, setShowAll] = useState(false);
   const debut = cellIsoDate(record, cfg.ciDateDebutPhaseField);
@@ -89,6 +90,10 @@ function EvenementsContent({ base, cfg, canalId, record }) {
   const rows = showAll ? all : all.filter((r) => r.shown);
   const shownCount = all.filter((r) => r.shown).length;
   const hidden = all.length - shownCount;
+  useEffect(() => {
+    onCount?.(shownCount);
+    return () => onCount?.(null);
+  }, [shownCount, onCount]);
 
   const header = (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-gray-500 dark:text-gray-400 mb-2">

@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { expandRecord, useRecords } from "@airtable/blocks/interface/ui";
-import { ArrowLeftIcon, ArrowSquareOutIcon, PaperclipIcon, PencilSimpleIcon, WarningIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowSquareOutIcon, CaretRightIcon, PaperclipIcon, PencilSimpleIcon, WarningIcon } from "@phosphor-icons/react";
 import FieldEditor from "./FieldEditor";
 import EvenementsSection from "./EvenementsSection";
 import EquipeSection from "./EquipeSection";
@@ -235,7 +235,7 @@ function EtapeStepper({ record, field, base, canEdit, onSave }) {
   );
 }
 
-function DepensesSection({ cfg, canalId, type, rules }) {
+function DepensesSection({ cfg, canalId, type, rules, onTotal }) {
   if (!cfg.depensesTable || !cfg.depCanalField || !cfg.depCompteField || !cfg.comptesTable) {
     return (
       <Message title="Dépenses non configurées">
@@ -244,17 +244,33 @@ function DepensesSection({ cfg, canalId, type, rules }) {
     );
   }
   if (!canalId) return <Message>Aucun canal lié à cette ligne.</Message>;
-  return <DepensesContent cfg={cfg} canalId={canalId} type={type} rules={rules} />;
+  return <DepensesContent cfg={cfg} canalId={canalId} type={type} rules={rules} onTotal={onTotal} />;
 }
 
-function DepensesContent({ cfg, canalId, type, rules }) {
+// One list: category subtotal rows (when rules are configured), then one row per compte
+// (sorted by code) that expands into its dépenses, sorted by date.
+function DepensesContent({ cfg, canalId, type, rules, onTotal }) {
   const depenses = useRecords(cfg.depensesTable);
   const comptesById = useComptesById(cfg.comptesTable, cfg.comptesNumeroField);
   const data = useMemo(
     () => getCanalDepenses({ canalId, type, records: depenses, cfg, comptesById, rules }),
     [canalId, type, depenses, cfg, comptesById, rules]
   );
-  const [showLines, setShowLines] = useState(true);
+  useEffect(() => {
+    onTotal?.(data.total);
+    return () => onTotal?.(null);
+  }, [data.total, onTotal]);
+  const [open, setOpen] = useState(() => new Set());
+  const allKeys = data.categories.flatMap((cat) => cat.comptes.map((c) => `${cat.name}|${c.name}`));
+  const allOpen = allKeys.length > 0 && allKeys.every((k) => open.has(k));
+  const toggle = (k) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(k)) next.delete(k);
+      else next.add(k);
+      return next;
+    });
+  const showCats = rules.configured && data.categories.length > 0;
 
   return (
     <div className="space-y-3">
@@ -270,76 +286,102 @@ function DepensesContent({ cfg, canalId, type, rules }) {
         </div>
       )}
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {data.categories.map((cat) => (
-          <div key={cat.name} className="border border-gray-200 dark:border-gray-600 rounded-lg p-3">
-            <div className="flex justify-between font-semibold mb-1">
-              <span>{cat.name === "—" ? "Toutes les dépenses" : cat.name}</span>
-              <span className="tabular-nums">{fmtCurrency(cat.total)}</span>
-            </div>
-            {cat.comptes.map((c) => (
-              <div key={c.name} className="flex justify-between text-sm text-gray-600 dark:text-gray-300">
-                <span className="truncate mr-2">{c.name}</span>
-                <span className="tabular-nums shrink-0">{fmtCurrency(c.total)}</span>
-              </div>
-            ))}
+      {data.lignes.length === 0 ? (
+        <div className="text-base text-gray-400">Aucune dépense retenue pour ce canal.</div>
+      ) : (
+        <div className="border border-gray-200 dark:border-gray-600 rounded-lg overflow-hidden">
+          <div className="flex items-center justify-between px-3 py-2 bg-gray-50 dark:bg-gray-gray800 text-sm text-gray-500 dark:text-gray-400">
+            <button type="button" className="text-blue-600 dark:text-blue-300 hover:underline" onClick={() => setOpen(allOpen ? new Set() : new Set(allKeys))}>
+              {allOpen ? "Tout replier" : "Tout déplier"}
+            </button>
+            <span>
+              {data.lignes.length} ligne{data.lignes.length > 1 ? "s" : ""}
+            </span>
           </div>
-        ))}
-        <div className="border-2 border-blue-200 dark:border-blue-800 rounded-lg p-3 flex flex-col justify-center">
-          <div className="text-sm uppercase text-gray-500 dark:text-gray-400">Total des dépenses retenues</div>
-          <div className="text-2xl font-bold tabular-nums">{fmtCurrency(data.total)}</div>
-          <div className="text-sm text-gray-500 dark:text-gray-400">{data.lignes.length} ligne{data.lignes.length > 1 ? "s" : ""}</div>
-        </div>
-      </div>
-
-      {data.lignes.length > 0 && (
-        <div>
-          <button type="button" className="text-base text-blue-600 dark:text-blue-300 hover:underline mb-2" onClick={() => setShowLines((s) => !s)}>
-            {showLines ? "Masquer le détail" : "Afficher le détail"}
-          </button>
-          {showLines && (
-            <div className="overflow-x-auto border border-gray-200 dark:border-gray-600 rounded-lg">
-              <table className="w-full text-base min-w-[700px]">
-                <thead>
-                  <tr className="bg-gray-50 dark:bg-gray-gray800 text-left text-gray-700 dark:text-gray-200">
-                    <th className="px-3 py-2 w-[100px]">Date</th>
-                    <th className="px-3 py-2">Compte</th>
-                    {rules.configured && <th className="px-3 py-2">Catégorie</th>}
-                    <th className="px-3 py-2">Fournisseur</th>
-                    <th className="px-3 py-2">Notes</th>
-                    <th className="px-3 py-2 text-right w-[120px]">Montant</th>
-                    <th className="w-[32px]" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.lignes.map((l) => (
-                    <tr
-                      key={l.id}
-                      onClick={() => expandRecord(l.record)}
-                      className="border-t border-gray-100 dark:border-gray-600 hover:bg-blue-50 dark:hover:bg-gray-600 cursor-pointer"
+          {data.categories.map((cat) => (
+            <div key={cat.name}>
+              {showCats && (
+                <div className="flex justify-between px-3 py-1.5 border-t border-gray-200 dark:border-gray-600 bg-blue-50/60 dark:bg-blue-900/20 text-sm font-semibold uppercase text-gray-600 dark:text-gray-300">
+                  <span>{cat.name}</span>
+                  <span className="tabular-nums">{fmtCurrency(cat.total)}</span>
+                </div>
+              )}
+              {cat.comptes.map((c) => {
+                const k = `${cat.name}|${c.name}`;
+                const isOpen = open.has(k);
+                return (
+                  <div key={k} className="border-t border-gray-100 dark:border-gray-600">
+                    <button
+                      type="button"
+                      onClick={() => toggle(k)}
+                      className="w-full flex items-center gap-2 px-3 py-2 text-left hover:bg-gray-50 dark:hover:bg-gray-600"
                     >
-                      <td className="px-3 py-1.5 whitespace-nowrap">{l.date || "—"}</td>
-                      <td className="px-3 py-1.5">{l.compte}</td>
-                      {rules.configured && <td className="px-3 py-1.5">{l.categorie}</td>}
-                      <td className="px-3 py-1.5">{l.fournisseur || "—"}</td>
-                      <td className="px-3 py-1.5 truncate max-w-[260px]" title={l.notes}>{l.notes || "—"}</td>
-                      <td className="px-3 py-1.5 text-right tabular-nums">{fmtCurrency(l.montant)}</td>
-                      <td className="px-2 text-gray-400"><ArrowSquareOutIcon size={14} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                      <CaretRightIcon size={14} className={`shrink-0 text-gray-400 transition-transform ${isOpen ? "rotate-90" : ""}`} />
+                      <span className="flex-1 truncate font-medium">{c.name}</span>
+                      <span className="text-sm text-gray-400 shrink-0">
+                        {c.lignes.length} ligne{c.lignes.length > 1 ? "s" : ""}
+                      </span>
+                      <span className="w-[130px] text-right tabular-nums font-medium shrink-0">{fmtCurrency(c.total)}</span>
+                    </button>
+                    {isOpen && (
+                      <table className="w-full text-base bg-gray-50/50 dark:bg-gray-gray800/40">
+                        <tbody>
+                          {c.lignes.map((l) => (
+                            <tr
+                              key={l.id}
+                              onClick={() => expandRecord(l.record)}
+                              className="border-t border-gray-100 dark:border-gray-700 hover:bg-blue-50 dark:hover:bg-gray-600 cursor-pointer text-gray-700 dark:text-gray-200"
+                            >
+                              <td className="pl-9 pr-3 py-1.5 whitespace-nowrap w-[120px]">{l.date || "—"}</td>
+                              <td className="px-3 py-1.5 w-[30%]">{l.fournisseur || "—"}</td>
+                              <td className="px-3 py-1.5 truncate max-w-[320px]" title={l.notes}>{l.notes || "—"}</td>
+                              <td className="px-3 py-1.5 text-right tabular-nums w-[130px]">{fmtCurrency(l.montant)}</td>
+                              <td className="pr-3 w-[28px] text-gray-400"><ArrowSquareOutIcon size={14} /></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          )}
+          ))}
+          <div className="flex justify-between px-3 py-2 border-t-2 border-gray-200 dark:border-gray-600 font-bold">
+            <span>Total des dépenses retenues</span>
+            <span className="tabular-nums">{fmtCurrency(data.total)}</span>
+          </div>
         </div>
       )}
-      {data.lignes.length === 0 && <div className="text-base text-gray-400">Aucune dépense retenue pour ce canal.</div>}
+    </div>
+  );
+}
+
+// Fiche block whose title folds / unfolds its content.
+// Content stays mounted when folded, so the summary (reported by the content) stays current.
+function CollapsibleCard({ title, summary, className = "", children }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <div className={`bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4 ${className}`}>
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className={`w-full flex items-center gap-1.5 text-sm font-semibold uppercase text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 ${open ? "mb-3" : ""}`}
+      >
+        <CaretRightIcon size={14} className={`transition-transform ${open ? "rotate-90" : ""}`} />
+        <span className="flex-1 text-left">{title}</span>
+        {summary != null && <span className="normal-case text-base font-bold text-gray-800 dark:text-gray-100 tabular-nums">{summary}</span>}
+      </button>
+      <div className={open ? "" : "hidden"}>{children}</div>
     </div>
   );
 }
 
 export default function CreditDetail({ base, record, cfg, canEdit, rules, onBack }) {
   const [saveError, setSaveError] = useState(null);
+  // Header sums of the Événements / Dépenses blocks, reported by their content.
+  const [nbEvenements, setNbEvenements] = useState(null);
+  const [totalDepenses, setTotalDepenses] = useState(null);
   const type = cellText(record, cfg.ciTypeField);
   const canalId = linkedIds(record, cfg.ciCanalField)[0] || null;
   const canalName = record.getCellValue(cfg.ciCanalField)?.[0]?.name || "";
@@ -482,18 +524,20 @@ export default function CreditDetail({ base, record, cfg, canEdit, rules, onBack
       </div>
 
       {typeNorm.includes("spectacle") && (
-        <div className="bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4 mb-4">
-          <div className="text-sm font-semibold uppercase text-gray-500 dark:text-gray-400 mb-3">Événements</div>
-          <EvenementsSection base={base} cfg={cfg} canalId={canalId} record={record} />
-        </div>
+        <CollapsibleCard
+          title="Événements"
+          summary={nbEvenements == null ? null : `${nbEvenements} représentation${nbEvenements > 1 ? "s" : ""}`}
+          className="mb-4"
+        >
+          <EvenementsSection base={base} cfg={cfg} canalId={canalId} record={record} onCount={setNbEvenements} />
+        </CollapsibleCard>
       )}
 
       {/* A type whose rule group has no compte (e.g. "Vidéoclip":{}) doesn't track dépenses. */}
       {!(rules.configured && categoriesForType(rules, type).length === 0) && (
-        <div className="bg-white dark:bg-gray-gray700 rounded-lg shadow-sm border border-gray-200 dark:border-gray-600 p-4">
-          <div className="text-sm font-semibold uppercase text-gray-500 dark:text-gray-400 mb-3">Dépenses du canal</div>
-          <DepensesSection cfg={cfg} canalId={canalId} type={type} rules={rules} />
-        </div>
+        <CollapsibleCard title="Dépenses" summary={totalDepenses == null ? null : fmtCurrency(totalDepenses)}>
+          <DepensesSection cfg={cfg} canalId={canalId} type={type} rules={rules} onTotal={setTotalDepenses} />
+        </CollapsibleCard>
       )}
     </div>
   );
