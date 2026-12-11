@@ -116,6 +116,7 @@ function getCustomProperties(base) {
     { key: "canalSubtitleField", label: "Champ sous-titre carte (Canaux)", type: "field", table: canauxTable, shouldFieldBeAllowed: anyField },
     { key: "canauxFilterField", label: "Champ filtre (Canaux, single select, optionnel)", type: "field", table: canauxTable, shouldFieldBeAllowed: anyField },
     { key: "canauxFilterDefault", label: "Filtre Canaux — valeurs cochées par défaut (optionnel, ex. Actif,En cours)", type: "string", defaultValue: "" },
+    { key: "canauxMensuelField", label: "Case Rapport mensuel (Canaux, optionnel) — page Artiste : vue mois = canaux cochés, vue semestre = non cochés", type: "field", table: canauxTable, shouldFieldBeAllowed: anyField, defaultValue: canauxTable.fields.find((f) => /mensuel/i.test(f.name)) },
     { key: "oeuvresLinkField", label: "Champ lien Oeuvres (Canaux)", type: "field", table: canauxTable, shouldFieldBeAllowed: anyField },
     { key: "catalogField", label: "Champ numéro de catalogue (Canaux) — ventes Bandcamp/Propagande sans ISRC ni UPC", type: "field", table: canauxTable, shouldFieldBeAllowed: anyField, defaultValue: canauxTable.fields.find((f) => f.name === "numero_canal") },
 
@@ -664,6 +665,45 @@ function ChoiceFilter({ filter, small = false }) {
       )}
     </div>
   );
+}
+
+// Monthly / half-year canaux: with `field` (a checkbox on Canaux, ticked = monthly
+// report), a month period keeps the ticked canaux and a half-year the others.
+// Without the field every canal matches.
+// In month view, a canal that already has a monthly État for that month also matches
+// (`monthlyEtatCanalIds`, see canauxWithMonthlyEtat), e.g. one switched to half-year.
+function matchesPeriodicite(rec, field, period, monthlyEtatCanalIds = null) {
+  if (!field) return true;
+  const monthly = period.months.length === 1;
+  if (monthly && monthlyEtatCanalIds?.has(rec.id)) return true;
+  return !!rec.getCellValue(field) === monthly;
+}
+
+// Canal ids with a monthly État de compte dated in `period` (a month). An État dated in
+// June or December may close a half-year: it counts as monthly only when the canal has an
+// earlier État in the same half-year (monthly cadence).
+function canauxWithMonthlyEtat(etatsRecords, cfg, period) {
+  const out = new Set();
+  const { etatsCanalLinkField, etatsDateField } = cfg;
+  if (period.months.length !== 1 || !etatsRecords || !etatsCanalLinkField || !etatsDateField) return out;
+  const datesByCanal = new Map();
+  for (const rec of etatsRecords) {
+    const d = isoFromParts(parseIsoParts(rec.getCellValue(etatsDateField) || rec.getCellValueAsString(etatsDateField)));
+    if (!d) continue;
+    for (const id of linkedIds(rec, etatsCanalLinkField)) {
+      if (!datesByCanal.has(id)) datesByCanal.set(id, []);
+      datesByCanal.get(id).push(d);
+    }
+  }
+  for (const [id, dates] of datesByCanal) {
+    for (const d of dates) {
+      if (d < period.start || d > period.end) continue;
+      const [y, m] = d.split("-").map(Number);
+      const halfStart = `${y}-${m <= 6 ? "01" : "07"}-01`;
+      if ((m !== 6 && m !== 12) || dates.some((o) => o >= halfStart && o < d)) { out.add(id); break; }
+    }
+  }
+  return out;
 }
 
 // Display string of a link/lookup cell. getCellValueAsString CSV-quotes names
@@ -3032,7 +3072,7 @@ function ArtistApp({ cfg }) {
     artistesTable, artistesImageField, artistesProjetsLinkField, projetsTable, projetsCanauxLinkField,
     canauxTable, revenusTable, depensesTable, ayantsTable, etatsTable, comptesTable, comptesNumeroField, comptesIdentifiantField,
     templateAttachmentField, revenusColumnsJson, depensesColumnsJson, soldeOuvertureCompte, soldeReporteCompte,
-    paiementsComptes, canauxFilterField, canauxFilterDefault,
+    paiementsComptes, canauxFilterField, canauxFilterDefault, canauxMensuelField,
     oeuvresTable,
   } = cfg;
 
@@ -3125,7 +3165,9 @@ function ArtistApp({ cfg }) {
     const canauxById = new Map((canauxRecords || []).map((r) => [r.id, r]));
     const canalIds = (projetsByArtist.get(selectedArtistId) || [])
       .flatMap((g) => g.canalIds)
-      .filter((id) => canauxById.has(id) && canalMatches(canauxById.get(id)));
+      .filter((id) => canauxById.has(id) && canalMatches(canauxById.get(id)))
+      // The jump lands on a month: only the monthly canaux count.
+      .filter((id) => !canauxMensuelField || !!canauxById.get(id).getCellValue(canauxMensuelField));
     const sel = oldestOpenMonth(canalIds, cfg, {
       etats: etatsTable ? etatsRecords : null, revenus: revenusRecords, depenses: depensesRecords,
     });
@@ -3133,7 +3175,7 @@ function ArtistApp({ cfg }) {
     if (!sel) return;
     openMonthArtistRef.current = selectedArtistId;
     setPeriodSel(sel);
-  }, [cfg, selectedArtistId, projetsByArtist, canauxRecords, canalMatches, etatsTable, etatsRecords, revenusRecords, depensesRecords]);
+  }, [cfg, selectedArtistId, projetsByArtist, canauxRecords, canalMatches, canauxMensuelField, etatsTable, etatsRecords, revenusRecords, depensesRecords]);
 
   // UPCs / catalogs shared between canaux, across all loaded canaux (not only the artist's).
   const sharedKeys = useMemo(
@@ -3144,6 +3186,10 @@ function ArtistApp({ cfg }) {
   // The artist's canaux with their period computation, grouped by projet (projets and
   // canaux sorted by name). A canal the extension doesn't receive (page search bar, page
   // data filters, permissions) can't be read: it is only counted.
+  const monthlyEtatCanalIds = useMemo(
+    () => (canauxMensuelField && etatsTable ? canauxWithMonthlyEtat(etatsRecords, cfg, period) : null),
+    [canauxMensuelField, etatsTable, etatsRecords, cfg, period],
+  );
   const { rows: baseRows, hiddenCount } = useMemo(() => {
     if (!selectedArtistId) return { rows: [], hiddenCount: 0 };
     const canauxById = new Map((canauxRecords || []).map((r) => [r.id, r]));
@@ -3160,7 +3206,7 @@ function ArtistApp({ cfg }) {
       const recs = g.canalIds.map((id) => canauxById.get(id));
       hidden += recs.filter((rec) => !rec).length;
       return recs
-        .filter((rec) => rec && canalMatches(rec))
+        .filter((rec) => rec && canalMatches(rec) && matchesPeriodicite(rec, canauxMensuelField, period, monthlyEtatCanalIds))
         .map((rec) => ({
           id: rec.id,
           name: rec.name,
@@ -3179,7 +3225,7 @@ function ArtistApp({ cfg }) {
     return { rows: out, hiddenCount: hidden };
   }, [selectedArtistId, projetsByArtist, canauxRecords, revenusRecords, depensesRecords, etatsTable, etatsRecords, evenementsOn, evenementsRecords,
     ayantsTable, ayantsRecords, oeuvresTable, oeuvresRecords, templateAttachmentField, period, cfg, revenusChoices,
-    soldeCompteId, soldeReporteCompteId, paiementCompteIds, canalMatches, sharedKeys]);
+    soldeCompteId, soldeReporteCompteId, paiementCompteIds, canalMatches, canauxMensuelField, monthlyEtatCanalIds, sharedKeys]);
 
   // Believe/Shopify amounts (Supabase) of the open canaux, as on the canal page. Months
   // already saved in Airtable are left out (see pendingGridInputs).
@@ -3607,6 +3653,12 @@ function ArtistApp({ cfg }) {
                 Chaque vente Believe, Bandcamp ou Propagande est rattachée au canal par son ISRC, sinon son UPC
                 (champs UPC des Oeuvres), sinon le numéro de catalogue du canal. Un UPC ou un catalogue présent dans
                 plusieurs canaux est signalé : ses ventes seraient comptées dans chacun.</p>
+              {canauxMensuelField && (
+                <p><strong>Mensuel / semestriel</strong><br />
+                  Les canaux listés suivent la période choisie : en vue mois, les canaux cochés « {canauxMensuelField.name} »;
+                  en vue semestre, les autres. En vue mois, un canal qui a déjà un état de compte mensuel pour ce mois est
+                  aussi listé.</p>
+              )}
               <p><strong>Recherche</strong><br />
                 La recherche filtre l&apos;affichage par canal ou par projet. Un canal coché puis masqué par la
                 recherche reste inclus dans le rapport et la fermeture.</p>
@@ -3614,7 +3666,11 @@ function ArtistApp({ cfg }) {
           </div>
         </div>
         {rows.length === 0 ? (
-          <div className="text-sm text-gray-gray500 italic">Aucun canal visible pour cet artiste.</div>
+          <div className="text-sm text-gray-gray500 italic">
+            {canauxMensuelField
+              ? `Aucun canal ${paiementsSuivis ? "semestriel" : "mensuel"} pour cet artiste.`
+              : "Aucun canal visible pour cet artiste."}
+          </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm border-collapse">
