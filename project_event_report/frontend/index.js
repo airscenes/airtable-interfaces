@@ -183,6 +183,8 @@ function getCustomProperties(base) {
     { key: "factureDateWriteField", label: "Champ Date (Factures) — écriture", type: "field", table: facturesTable, shouldFieldBeAllowed: anyField },
     { key: "factureDescriptionField", label: "Champ Description (Factures, optionnel)", type: "field", table: facturesTable, shouldFieldBeAllowed: anyField },
 
+    { key: "afficherSaisies", label: "Afficher « Saisies à la volée »", type: "boolean", defaultValue: true },
+
     // --- États de compte ---
     { key: "etatsTable", label: "Table des États de compte", type: "table" },
     { key: "etatSpectacleLinkField", label: "Lien Spectacle (États de compte)", type: "field", table: tables.find((t) => t.name.toLowerCase().includes("état") || t.name.toLowerCase().includes("etat")) || tables[0], shouldFieldBeAllowed: anyField },
@@ -1348,7 +1350,7 @@ function ReportInner({ cfg }) {
   const base = useBase();
   const {
     spectaclesTable, spectacleImageField, spectacleSubtitleField,
-    evenementsTable, evenementSpectacleIdField, evenementDateField, evenementCachetField, evenementRemiseField, evenementCachetSiNonFacture, evenementCommissionField, evenementLabelsCsv, evenementFieldsCsv,
+    evenementsTable, evenementSpectacleIdField, evenementDateField, evenementCachetField, evenementRemiseField, evenementCachetSiNonFacture, evenementCommissionField, evenementLabelsCsv, evenementFieldsCsv, afficherSaisies,
     revenusTable, revenusFactureLinkField, revenusDateField, revenusMontantField, revenusCategorieField, revenusDescriptionField, revenusTaxesField, revenusSpectacleLinkField, revenusSpectacleIdField,
     templatesPat,
     facturesTable, factureSpectacleLinkField, factureDateWriteField,
@@ -1396,6 +1398,13 @@ function ReportInner({ cfg }) {
     setSaisies([]);
     setSavedMsg(null);
   }, [selectedSpectacleId, year, month]);
+
+  // Shown unless the setting is unticked. Hiding drops the unsaved rows, so no invisible amount
+  // stays in the totals.
+  const showSaisies = afficherSaisies !== false;
+  useEffect(() => {
+    if (!showSaisies) setSaisies([]);
+  }, [showSaisies]);
 
   // Zip two CSV custom properties (labels + field names) into [{label, fieldName}, ...].
   // Length-limit workaround for Airtable's string custom property: splitting across two
@@ -1525,14 +1534,16 @@ function ReportInner({ cfg }) {
     `e:${ev.id}`,
     ...(evenementProjetsLinkField ? resolveLinkedIds(ev, evenementProjetsLinkField).map((id) => `p:${id}`) : []),
   ];
-  const lineKeys = (factureLinkField, eventLinkField) => (rec) => {
+  // `eventAlone`: the event link counts even without the Projets links (bases where the statut is
+  // on the event itself, with no projet).
+  const lineKeys = (factureLinkField, eventLinkField, eventAlone = false) => (rec) => {
     const keys = [];
     if (projetsOn && factureLinkField) {
       for (const fid of resolveLinkedIds(rec, factureLinkField)) {
         for (const pid of factureProjets.get(fid) || []) keys.push(`p:${pid}`);
       }
     }
-    if (projetsOn && eventLinkField) for (const id of resolveLinkedIds(rec, eventLinkField)) keys.push(`e:${id}`);
+    if ((projetsOn || eventAlone) && eventLinkField) for (const id of resolveLinkedIds(rec, eventLinkField)) keys.push(`e:${id}`);
     return keys;
   };
   const revenuKeys = useMemo(
@@ -1541,7 +1552,7 @@ function ReportInner({ cfg }) {
     [projetsOn, factureProjets, revenusFactureLinkField, revenusEvenementLinkField],
   );
   const depenseKeys = useMemo(
-    () => lineKeys(depensesFactureLinkField, depensesEvenementLinkField),
+    () => lineKeys(depensesFactureLinkField, depensesEvenementLinkField, true),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [projetsOn, factureProjets, depensesFactureLinkField, depensesEvenementLinkField],
   );
@@ -1554,14 +1565,16 @@ function ReportInner({ cfg }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spectacleEvenements, evenementProjetsLinkField]);
 
-  // Bookings already reported on an État dated before this month: their late lines (invoiced after
-  // the report, e.g. an overage) land on this report.
+  // Bookings already reported on an État of this spectacle dated before this month: their late lines
+  // (invoiced after the report, e.g. an overage) land on this report. États of other spectacles are
+  // skipped, or their late lines would land here too.
   const reportedKeys = useMemo(() => {
     const set = new Set();
-    if (!projetsOn || !etatsRecords || !etatEvenementsLinkField || !etatDateField) return set;
+    if (!(projetsOn || depensesEvenementLinkField) || !etatsRecords || !etatEvenementsLinkField || !etatDateField || !etatSpectacleLinkField) return set;
     const evById = new Map((evenementsRecords || []).map((r) => [r.id, r]));
     for (const etat of etatsRecords) {
       if (etat.id === currentEtatId) continue;
+      if (!resolveLinkedIds(etat, etatSpectacleLinkField).includes(selectedSpectacleId)) continue;
       if (!isBeforePeriod(etat.getCellValue(etatDateField), year, month)) continue;
       for (const id of resolveLinkedIds(etat, etatEvenementsLinkField)) {
         const ev = evById.get(id);
@@ -1570,7 +1583,7 @@ function ReportInner({ cfg }) {
     }
     return set;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projetsOn, etatsRecords, etatEvenementsLinkField, etatDateField, evenementsRecords, evenementProjetsLinkField, currentEtatId, year, month]);
+  }, [projetsOn, depensesEvenementLinkField, etatsRecords, etatEvenementsLinkField, etatDateField, etatSpectacleLinkField, selectedSpectacleId, evenementsRecords, evenementProjetsLinkField, currentEtatId, year, month]);
 
   // Revenus = invoice lines. A line without its own date takes the fallback date (e.g. the date
   // of its représentation) instead of dropping out of every month.
@@ -1612,6 +1625,7 @@ function ReportInner({ cfg }) {
       bookingKeys: depenseKeys, shownKeys, reportedKeys,
       spectacleField: depensesSpectacleField, spectacleId: selectedSpectacleId, spectacleName,
       dateFields: [depensesDateField, depensesDateFallbackField], year, month, excludeIds: reconciledDepenseIdsElsewhere,
+      includeUndated: true,
     }).filter((r) => !depensesMontantField || (Number(r.getCellValue(depensesMontantField)) || 0) !== 0);
   }, [depensesTable, depensesRecords, depenseKeys, shownKeys, reportedKeys, depensesSpectacleField, depensesMontantField, depensesDateField, depensesDateFallbackField,
     selectedSpectacleId, spectacleName, year, month, reconciledDepenseIdsElsewhere, spectacleRevenusVisible, revenusMontantField]);
@@ -2036,6 +2050,7 @@ function ReportInner({ cfg }) {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+        {showSaisies && (
         <div className="lg:col-span-2 bg-white dark:bg-gray-gray700 rounded-lg shadow-sm p-4">
           <SaisiesEditor
             title="Saisies à la volée"
@@ -2052,8 +2067,9 @@ function ReportInner({ cfg }) {
             </div>
           )}
         </div>
+        )}
         {etatsTable && (
-          <div className="lg:col-span-1">
+          <div className={showSaisies ? "lg:col-span-1" : "lg:col-span-3"}>
             <EtatDeCompteUpload
               etatsTable={etatsTable}
               etatsRecords={etatsRecords}

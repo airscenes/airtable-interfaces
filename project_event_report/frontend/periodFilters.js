@@ -83,7 +83,8 @@ export function belongsToSpectacle(rec, field, spectacleId, spectacleName) {
  * Records of a spectacle for the monthly report: dated in (year, month), plus earlier ones not yet
  * on an État de compte (rattrapages). Future records and records reconciled on another État
  * (`excludeIds`) are left out. Without `dateFields`, only the spectacle filter applies; a record
- * with no date at all is left out (it can't be placed in a month).
+ * with no date at all is left out (it can't be placed in a month), unless `includeUndated` is set:
+ * it then shows until it is on an État.
  */
 /**
  * Revenus / Dépenses of the monthly report. A line tied to a booking (keys such as "p:<projetId>"
@@ -106,14 +107,15 @@ export function filterLinesForReport(records, { bookingKeys, shownKeys, reported
   return [...booked, ...filterForPeriod(general, periodOpts)];
 }
 
-export function filterForPeriod(records, { spectacleField, spectacleId, spectacleName, dateFields = [], year, month, excludeIds }) {
+export function filterForPeriod(records, { spectacleField, spectacleId, spectacleName, dateFields = [], year, month, excludeIds, includeUndated = false }) {
   if (!spectacleId) return [];
   const dated = dateFields.some(Boolean);
   return (records || []).filter((rec) => {
     if (spectacleField && !belongsToSpectacle(rec, spectacleField, spectacleId, spectacleName)) return false;
     if (!dated) return true;
     const d = readDateIso(rec, ...dateFields);
-    if (!isInPeriod(d, year, month) && !isBeforePeriod(d, year, month)) return false;
+    const undatedOk = includeUndated && !parseIsoParts(d);
+    if (!undatedOk && !isInPeriod(d, year, month) && !isBeforePeriod(d, year, month)) return false;
     return !(excludeIds && excludeIds.has(rec.id));
   });
 }
