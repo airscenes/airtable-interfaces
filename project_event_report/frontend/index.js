@@ -160,6 +160,7 @@ function getCustomProperties(base) {
     { key: "depensesMontantField", label: "Champ Montant (Dépenses)", type: "field", table: depensesTable, shouldFieldBeAllowed: anyField },
     { key: "depensesCompteField", label: "Champ Compte (Dépenses) — regroupement", type: "field", table: depensesTable, shouldFieldBeAllowed: anyField },
     { key: "depensesDescriptionField", label: "Champ Description (Dépenses, optionnel)", type: "field", table: depensesTable, shouldFieldBeAllowed: anyField },
+    { key: "depensesFournisseurField", label: "Champ Fournisseur (Dépenses, optionnel) — colonne du tableau", type: "field", table: depensesTable, shouldFieldBeAllowed: anyField },
     { key: "depensesEvenementLinkField", label: "Lien Représentations (Dépenses) — rapports par événement", type: "field", table: depensesTable, shouldFieldBeAllowed: anyField },
 
     // --- Templates (master base lookup) ---
@@ -663,7 +664,7 @@ function EvenementsList({ evenements, evenementsTable, fieldsConfig, dateField, 
 // `revenusFactureDates` is a Map(revenuId → ISO date) computed by the parent from the linked Facture.
 // `extraEntries` = computed lines that aren't records ({ id, cat, dateIso, desc, m }),
 // e.g. the cachet of an event that has no invoice line yet.
-function RevenusByCategory({ revenus, montantField, categorieField, descriptionField, revenusFactureDates, reportedIds, groupByCategory = true, totalLabel = "Total", year, month, extraEntries }) {
+function RevenusByCategory({ revenus, montantField, categorieField, descriptionField, fournisseurField, revenusFactureDates, reportedIds, groupByCategory = true, totalLabel = "Total", year, month, extraEntries }) {
   // Expanded groups (compte names); all collapsed by default, as in artist_report.
   const [expanded, setExpanded] = useState(() => new Set());
   const toggleGroup = (key) =>
@@ -690,11 +691,12 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
       id: r.id,
       dateIso: revenusFactureDates.get(r.id) || "",
       desc: descriptionField ? r.getCellValueAsString(descriptionField) : "",
+      fournisseur: fournisseurField ? r.getCellValueAsString(fournisseurField) : "",
       cat: categorieField ? r.getCellValueAsString(categorieField) : "",
       m: Number(r.getCellValue(montantField)) || 0,
     }));
     return [...fromRecords, ...(extraEntries || [])].filter((e) => e.m !== 0);
-  }, [revenus, extraEntries, revenusFactureDates, descriptionField, categorieField, montantField]);
+  }, [revenus, extraEntries, revenusFactureDates, descriptionField, fournisseurField, categorieField, montantField]);
   const groups = useMemo(() => {
     if (!groupByCategory) return null;
     const map = new Map();
@@ -739,6 +741,7 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
             {showCheck && <th className="p-2" style={{ width: 28 }}></th>}
             <th className="text-left p-2">Date</th>
             {!groupByCategory && categorieField && <th className="text-left p-2">Catégorie</th>}
+            {fournisseurField && <th className="text-left p-2">Fournisseur</th>}
             <th className="text-left p-2">Description</th>
             <th className="text-right p-2" style={{ width: 130 }}>Montant</th>
           </tr>
@@ -754,7 +757,7 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
                     className="bg-gray-gray100 dark:bg-gray-gray800 border-t border-gray-gray200 dark:border-gray-gray600 cursor-pointer select-none hover:bg-gray-gray200 dark:hover:bg-gray-gray600"
                   >
                     {/* No per-category subtotal (client request): only the grand total below. */}
-                    <td colSpan={showCheck ? 4 : 3} className="p-2 font-semibold text-gray-gray700 dark:text-gray-gray100">
+                    <td colSpan={(showCheck ? 4 : 3) + (fournisseurField ? 1 : 0)} className="p-2 font-semibold text-gray-gray700 dark:text-gray-gray100">
                       <span
                         className="inline-block w-4 text-gray-gray500 transition-transform"
                         style={{ transform: isCollapsed ? "rotate(-90deg)" : "none" }}
@@ -776,6 +779,7 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
                             </span>
                           )}
                         </td>
+                        {fournisseurField && <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.fournisseur}</td>}
                         <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.desc}</td>
                         <td className="p-2 text-right text-gray-gray700 dark:text-gray-gray100 whitespace-nowrap">
                           {fmtCurrency(row.m)}
@@ -798,6 +802,7 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
                   {categorieField && (
                     <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.cat}</td>
                   )}
+                  {fournisseurField && <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.fournisseur}</td>}
                   <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.desc}</td>
                   <td className="p-2 text-right text-gray-gray700 dark:text-gray-gray100 whitespace-nowrap">
                     {fmtCurrency(row.m)}
@@ -806,7 +811,7 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
               ))
           )}
           <tr className="bg-gray-gray50 dark:bg-gray-gray800 font-semibold border-t border-gray-gray200 dark:border-gray-gray600">
-            <td colSpan={(!groupByCategory && categorieField ? 3 : 2) + (showCheck ? 1 : 0)} className="p-2">{totalLabel}</td>
+            <td colSpan={(!groupByCategory && categorieField ? 3 : 2) + (showCheck ? 1 : 0) + (fournisseurField ? 1 : 0)} className="p-2">{totalLabel}</td>
             <td className="p-2 text-right whitespace-nowrap">{fmtCurrency(grandTotal)}</td>
           </tr>
         </tbody>
@@ -1350,7 +1355,7 @@ function ReportInner({ cfg }) {
     etatTotalRevenusField, etatTotalDepensesField,
     revenusDateFallbackField, revenusTypesExclus,
     depensesTable, depensesSpectacleField, depensesDateField, depensesDateFallbackField,
-    depensesMontantField, depensesCompteField, depensesDescriptionField, depensesEvenementLinkField,
+    depensesMontantField, depensesCompteField, depensesDescriptionField, depensesFournisseurField, depensesEvenementLinkField,
     revenusEvenementLinkField, revenusCompteField, evenementLieuField,
     organismesTable, organismeTemplateField,
     evenementProjetsLinkField, factureProjetsLinkField, depensesFactureLinkField,
@@ -2113,6 +2118,7 @@ function ReportInner({ cfg }) {
           montantField={dep.montantField}
           categorieField={dep.categorieField}
           descriptionField={dep.descriptionField}
+          fournisseurField={depensesTable ? depensesFournisseurField : null}
           revenusFactureDates={revenusFactureDates}
           reportedIds={depensesTable ? reportedDepenseAndRevenuIds : reportedRevenuIds}
           year={year}
