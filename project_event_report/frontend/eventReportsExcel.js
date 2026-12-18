@@ -43,6 +43,16 @@ export function localIsoDate(value) {
 }
 
 // Numeric value of a cell, summing lookups/rollups that come back as arrays.
+// record.name reads the primary field, which throws when that field isn't checked Visible in the
+// extension's Données panel: fall back to an empty name instead of crashing the report.
+function recordName(rec) {
+  try {
+    return rec.name || "";
+  } catch {
+    return "";
+  }
+}
+
 function numberOf(rec, field) {
   const v = rec.getCellValue(field);
   if (Array.isArray(v)) return v.reduce((s, x) => s + (Number(x && typeof x === "object" ? x.value : x) || 0), 0);
@@ -132,7 +142,7 @@ export function buildEventReports(events, revenusRecords, cfg, depensesRecords =
     const totalDepenses = round2(depenses.reduce((s, it) => s + it.montant, 0));
     return {
       id: ev.id,
-      nom: ev.name || "",
+      nom: recordName(ev),
       date,
       lieu: lieuField ? ev.getCellValueAsString(lieuField) : "",
       revenus: groupByCompte(revenus),
