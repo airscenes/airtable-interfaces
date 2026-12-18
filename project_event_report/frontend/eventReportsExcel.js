@@ -13,7 +13,6 @@ import {
 import { buildDefaultEventTemplate, SUMMARY_SHEET, EVENT_SHEET } from "./eventTemplateDefault.js";
 
 const COMMISSIONS_GROUP = "Commissions";
-const UNBILLED_GROUP = "Non facturé (événement)";
 const NO_COMPTE = "Sans compte";
 
 export const pad = (n) => String(n).padStart(2, "0");
@@ -84,8 +83,7 @@ function indexByEvent(records, linkField) {
 /**
  * One report per event: revenus = linked Revenus (invoice lines) with montant > 0; dépenses =
  * linked lines of the Dépenses table (when configured) + linked Revenus with montant < 0
- * (absolute) + the event's commission field. Cachet and remise come from the Revenus lines;
- * with `cachetSiNonFacture`, an event with no Revenus line at all uses its own Cachet + Remise.
+ * (absolute) + the event's commission field. Cachet and remise come from the Revenus lines.
  */
 export function buildEventReports(events, revenusRecords, cfg, depensesRecords = []) {
   const {
@@ -93,7 +91,7 @@ export function buildEventReports(events, revenusRecords, cfg, depensesRecords =
     revenusCompteField, revenusDateField, revenusDateFallbackField, revenusDescriptionField,
     depensesEvenementLinkField, depensesMontantField, depensesCompteField,
     depensesDateField, depensesDateFallbackField, depensesDescriptionField,
-    commissionField, commissionLabel, cachetField, remiseField, cachetSiNonFacture,
+    commissionField, commissionLabel,
   } = cfg;
 
   const revenusByEvent = indexByEvent(revenusRecords, revenusMontantField && revenusEvenementLinkField);
@@ -117,13 +115,6 @@ export function buildEventReports(events, revenusRecords, cfg, depensesRecords =
         montant: round2(Math.abs(m)),
       };
       (m > 0 ? revenus : depenses).push(item);
-    }
-    // Not invoiced yet (no Revenus line at all): its Cachet + Remise stand in for the invoice.
-    if (cachetSiNonFacture && !(revenusByEvent.get(ev.id) || []).length) {
-      for (const [field, label] of [[cachetField, "Cachet"], [remiseField, "Remise"]]) {
-        const m = field ? round2(Math.abs(numberOf(ev, field))) : 0;
-        if (m) revenus.push({ compte: UNBILLED_GROUP, date, description: `${label} (non facturé)`, montant: m });
-      }
     }
     for (const d of depensesByEvent.get(ev.id) || []) {
       const m = Number(d.getCellValue(depensesMontantField)) || 0;

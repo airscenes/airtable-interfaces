@@ -125,14 +125,6 @@ function getCustomProperties(base) {
     { key: "evenementDateField", label: "Champ Date (Événements) — pour tri/filtre", type: "field", table: evenementsTable, shouldFieldBeAllowed: anyField },
     { key: "evenementCachetField", label: "Champ Cachet (Événements) — revenu (laisser vide si le cachet est facturé dans Revenus)", type: "field", table: evenementsTable, shouldFieldBeAllowed: anyField },
     { key: "evenementRemiseField", label: "Champ Remise (Événements) — revenu (laisser vide si la remise est facturée dans Revenus)", type: "field", table: evenementsTable, shouldFieldBeAllowed: anyField },
-    // Off = Cachet + Remise always added (historical behavior). On = only for events with no
-    // Revenus line linked (any date): once an event is invoiced, its invoice lines replace them.
-    {
-      key: "evenementCachetSiNonFacture",
-      label: "Cachet + Remise de l'événement seulement s'il n'a aucune ligne Revenus (facture)",
-      type: "boolean",
-      defaultValue: false,
-    },
     { key: "evenementCommissionField", label: "Champ Commission (Événements) — dépense", type: "field", table: evenementsTable, shouldFieldBeAllowed: anyField },
     {
       key: "evenementLabelsCsv",
@@ -157,6 +149,7 @@ function getCustomProperties(base) {
     { key: "revenusTaxesField", label: "Champ Taxes (Revenus, single-select)", type: "field", table: revenusTable, shouldFieldBeAllowed: anyField },
     { key: "revenusSpectacleLinkField", label: "Lien Spectacle (Revenus, link direct) — écrit à la saisie", type: "field", table: revenusTable, shouldFieldBeAllowed: anyField },
     { key: "revenusSpectacleIdField", label: "Champ Spectacle ID (Revenus, lookup/formula) — pour filtrer", type: "field", table: revenusTable, shouldFieldBeAllowed: anyField },
+    { key: "revenusTypesExclus", label: "Catégories exclues (Revenus, CSV) — déjà comptées dans les lignes d'événements", type: "string", defaultValue: "Dépôt, Balance, Garantie, Overage" },
     { key: "revenusDateFallbackField", label: "Champ Date de secours (Revenus) — ex. Date de la représentation, si la ligne n'a pas de date", type: "field", table: revenusTable, shouldFieldBeAllowed: anyField },
 
     // --- Dépenses (table Dépenses; without it, dépenses = Revenus with a negative montant) ---
@@ -668,7 +661,7 @@ function EvenementsList({ evenements, evenementsTable, fieldsConfig, dateField, 
 // --- UI: Revenus groupés par catégorie ---
 
 // `revenusFactureDates` is a Map(revenuId → ISO date) computed by the parent from the linked Facture.
-// `extraEntries` = computed lines that aren't records ({ id, cat, dateIso, desc, m, unbilled }),
+// `extraEntries` = computed lines that aren't records ({ id, cat, dateIso, desc, m }),
 // e.g. the cachet of an event that has no invoice line yet.
 function RevenusByCategory({ revenus, montantField, categorieField, descriptionField, revenusFactureDates, reportedIds, groupByCategory = true, totalLabel = "Total", year, month, extraEntries }) {
   // Expanded groups (compte names); all collapsed by default, as in artist_report.
@@ -724,11 +717,6 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
   }
 
   const grandTotal = entries.reduce((s, e) => s + e.m, 0);
-  const unbilledBadge = (row) => row.unbilled && (
-    <span className="ml-1 px-1 rounded text-xs bg-gray-gray200 text-gray-gray700" title="Aucune ligne Revenus (facture) pour cet événement : montant pris sur l'événement">
-      non facturé
-    </span>
-  );
 
   const allCollapsed = !groups || groups.every(([k]) => !expanded.has(k));
 
@@ -788,7 +776,7 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
                             </span>
                           )}
                         </td>
-                        <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.desc}{unbilledBadge(row)}</td>
+                        <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.desc}</td>
                         <td className="p-2 text-right text-gray-gray700 dark:text-gray-gray100 whitespace-nowrap">
                           {fmtCurrency(row.m)}
                         </td>
@@ -810,7 +798,7 @@ function RevenusByCategory({ revenus, montantField, categorieField, descriptionF
                   {categorieField && (
                     <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.cat}</td>
                   )}
-                  <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.desc}{unbilledBadge(row)}</td>
+                  <td className="p-2 text-gray-gray600 dark:text-gray-gray300">{row.desc}</td>
                   <td className="p-2 text-right text-gray-gray700 dark:text-gray-gray100 whitespace-nowrap">
                     {fmtCurrency(row.m)}
                   </td>
@@ -1216,7 +1204,7 @@ async function exportFromTemplate({
   templateUrl, spectacleName, year, month, totals,
   evenements, evenementFieldsConfig, evenementsTable, evenementDateField,
   revenus, revenusMontantField, revenusCategorieField, revenusDescriptionField, revenusFactureDates,
-  depenses, depensesFields, saisies, unbilledEntries = [],
+  depenses, depensesFields, saisies, depenseEntries = [],
 }) {
   const { default: ExcelJS } = await import("exceljs");
   const periodLabel = `${MONTHS_FR[month - 1]} ${year}`;
@@ -1261,9 +1249,8 @@ async function exportFromTemplate({
 
   // 2. Build the 3 sections. Unsaved saisies (typically 0, occasionally 1-2 rows) are injected
   //    in-memory so this download already reflects them, before they are persisted to Airtable.
-  // Unbilled event cachets/remises are listed with the revenus, like unsaved saisies.
-  let revenuSaisies = unbilledEntries.map((e) => ({ cat: e.cat, date: e.dateIso, desc: `${e.desc} (non facturé)`, amt: e.m }));
-  let depenseSaisies = [];
+  let revenuSaisies = [];
+  let depenseSaisies = depenseEntries.map((e) => ({ cat: e.cat, date: e.dateIso, desc: e.desc, amt: e.m }));
   if (saisies && saisies.length) {
     for (const r of saisies) {
       const raw = parseFloat(String(r.montant || "").replace(",", "."));
@@ -1346,11 +1333,14 @@ function ProjectReportApp() {
   return <ReportInner cfg={customPropertyValueByKey} />;
 }
 
+// Accent- and case-insensitive key for comparing Type values ("Dépôt" = "depot").
+const normType = (v) => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
+
 function ReportInner({ cfg }) {
   const base = useBase();
   const {
     spectaclesTable, spectacleImageField, spectacleSubtitleField,
-    evenementsTable, evenementSpectacleIdField, evenementDateField, evenementCachetField, evenementRemiseField, evenementCachetSiNonFacture, evenementCommissionField, evenementLabelsCsv, evenementFieldsCsv, afficherSaisies,
+    evenementsTable, evenementSpectacleIdField, evenementDateField, evenementCachetField, evenementRemiseField, evenementCommissionField, evenementLabelsCsv, evenementFieldsCsv, afficherSaisies,
     revenusTable, revenusFactureLinkField, revenusDateField, revenusMontantField, revenusCategorieField, revenusDescriptionField, revenusTaxesField, revenusSpectacleLinkField, revenusSpectacleIdField,
     templatesPat,
     facturesTable, factureSpectacleLinkField, factureDateWriteField,
@@ -1358,7 +1348,7 @@ function ReportInner({ cfg }) {
     etatsTable, etatSpectacleLinkField, etatDateField, etatAttachmentField,
     etatEvenementsLinkField, etatRevenusLinkField, etatDepensesLinkField,
     etatTotalRevenusField, etatTotalDepensesField,
-    revenusDateFallbackField,
+    revenusDateFallbackField, revenusTypesExclus,
     depensesTable, depensesSpectacleField, depensesDateField, depensesDateFallbackField,
     depensesMontantField, depensesCompteField, depensesDescriptionField, depensesEvenementLinkField,
     revenusEvenementLinkField, revenusCompteField, evenementLieuField,
@@ -1378,7 +1368,15 @@ function ReportInner({ cfg }) {
 
   const spectaclesRecords = useRecords(spectaclesTable);
   const evenementsRecords = useRecords(evenementsTable);
-  const revenusRecords = useRecords(revenusTable);
+  const revenusRecordsRaw = useRecords(revenusTable);
+  // Revenus lines whose Catégorie (the Type field) is excluded (Dépôt, Balance, Garantie, Overage: payments of the cachet
+  // already counted on the event line) are dropped everywhere in the monthly report: KPIs, Revenus
+  // and Dépenses sections, Excel, État totals and links, and "invoiced event" detection.
+  const revenusRecords = useMemo(() => {
+    const excluded = new Set(String(revenusTypesExclus || "").split(",").map(normType).filter(Boolean));
+    if (!revenusCategorieField || excluded.size === 0) return revenusRecordsRaw;
+    return (revenusRecordsRaw || []).filter((r) => !excluded.has(normType(r.getCellValueAsString(revenusCategorieField))));
+  }, [revenusRecordsRaw, revenusCategorieField, revenusTypesExclus]);
   const depensesRecords = useRecords(depensesTable || revenusTable);
   const etatsRecords = useRecords(etatsTable || revenusTable);
   const organismesRecords = useRecords(organismesTable || spectaclesTable);
@@ -1470,6 +1468,11 @@ function ReportInner({ cfg }) {
   const reportedDepenseIds = useMemo(
     () => new Set(resolveLinkedIds(currentEtatRecord, etatDepensesLinkField)),
     [currentEtatRecord, etatDepensesLinkField],
+  );
+  // Dépenses section: Dépenses lines are on the État's Dépenses link, negative Revenus lines on its Revenus link.
+  const reportedDepenseAndRevenuIds = useMemo(
+    () => new Set([...reportedDepenseIds, ...reportedRevenuIds]),
+    [reportedDepenseIds, reportedRevenuIds],
   );
 
   // IDs of Événements / Revenus linked to an État de compte OTHER than the current month's one.
@@ -1625,7 +1628,7 @@ function ReportInner({ cfg }) {
       bookingKeys: depenseKeys, shownKeys, reportedKeys,
       spectacleField: depensesSpectacleField, spectacleId: selectedSpectacleId, spectacleName,
       dateFields: [depensesDateField, depensesDateFallbackField], year, month, excludeIds: reconciledDepenseIdsElsewhere,
-      includeUndated: true,
+      anyDate: true,
     }).filter((r) => !depensesMontantField || (Number(r.getCellValue(depensesMontantField)) || 0) !== 0);
   }, [depensesTable, depensesRecords, depenseKeys, shownKeys, reportedKeys, depensesSpectacleField, depensesMontantField, depensesDateField, depensesDateFallbackField,
     selectedSpectacleId, spectacleName, year, month, reconciledDepenseIdsElsewhere, spectacleRevenusVisible, revenusMontantField]);
@@ -1642,6 +1645,22 @@ function ReportInner({ cfg }) {
     return map;
   }, [spectacleRevenusVisible, revenusDateField, revenusDateFallbackField, depensesTable, spectacleDepenses, depensesDateField, depensesDateFallbackField]);
 
+  // Revenus lines with a negative montant (e.g. a "Dépense artiste" item on an event's invoice) are
+  // dépenses, also when the Dépenses table is configured: listed and counted with the dépenses (as
+  // positive amounts), never with the revenus. They stay linked to the État through its Revenus link.
+  const negativeRevenuEntries = useMemo(() => {
+    if (!depensesTable || !revenusMontantField) return [];
+    return spectacleRevenusVisible
+      .filter((r) => (Number(r.getCellValue(revenusMontantField)) || 0) < 0)
+      .map((r) => ({
+        id: r.id,
+        dateIso: revenusFactureDates.get(r.id) || "",
+        cat: revenusCategorieField ? r.getCellValueAsString(revenusCategorieField) : "",
+        desc: revenusDescriptionField ? r.getCellValueAsString(revenusDescriptionField) : "",
+        m: Math.abs(Number(r.getCellValue(revenusMontantField)) || 0),
+      }));
+  }, [depensesTable, spectacleRevenusVisible, revenusMontantField, revenusFactureDates, revenusCategorieField, revenusDescriptionField]);
+
   // --- Categories ---
 
   const revenusCategories = useMemo(
@@ -1656,12 +1675,11 @@ function ReportInner({ cfg }) {
   // --- KPIs ---
   //
   // Revenus KPI = sum(Cachet + Remise) over events of the period — only when those fields are
-  //               configured; all events, or only the ones without any Revenus line when
-  //               "evenementCachetSiNonFacture" is on (so an invoiced cachet isn't counted twice)
-  //             + Revenus (invoice lines) with montant > 0
+  //               configured
+  //             + Revenus (invoice lines) with montant > 0, excluded Types left out
   //             + saisies "revenu"
   // Dépenses KPI = sum(Commission) over events of the period
-  //             + dépenses of the period (Dépenses table, or Revenus with montant < 0 without it)
+  //             + dépenses of the period (Dépenses table) + Revenus with montant < 0
   //             + saisies "depense"
 
   const sumField = (records, field) => {
@@ -1669,53 +1687,14 @@ function ReportInner({ cfg }) {
     return records.reduce((s, r) => s + (Number(r.getCellValue(field)) || 0), 0);
   };
 
-  // Events with at least one Revenus line linked, whatever its date: they are invoiced. With the
-  // Projets links, an event is also invoiced when its projet has a Revenus line (through a facture).
-  const invoicedEventIds = useMemo(() => {
-    const set = new Set();
-    if (revenusEvenementLinkField) {
-      for (const r of revenusRecords || []) for (const id of resolveLinkedIds(r, revenusEvenementLinkField)) set.add(id);
-    }
-    if (projetsOn) {
-      const invoicedKeys = new Set();
-      for (const r of revenusRecords || []) for (const k of revenuKeys(r)) invoicedKeys.add(k);
-      for (const ev of spectacleEvenements) {
-        if (eventKeys(ev).some((k) => invoicedKeys.has(k))) set.add(ev.id);
-      }
-    }
-    return set;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revenusRecords, revenusEvenementLinkField, projetsOn, revenuKeys, spectacleEvenements]);
-
-  // Events whose Cachet + Remise count as revenus: all of them (historical behavior), or only
-  // the ones not invoiced yet when evenementCachetSiNonFacture is on.
-  const cachetEvenements = useMemo(
-    () => (evenementCachetSiNonFacture ? spectacleEvenements.filter((e) => !invoicedEventIds.has(e.id)) : spectacleEvenements),
-    [evenementCachetSiNonFacture, spectacleEvenements, invoicedEventIds],
-  );
   const eventCachetTotal = useMemo(
-    () => sumField(cachetEvenements, evenementCachetField),
-    [cachetEvenements, evenementCachetField],
+    () => sumField(spectacleEvenements, evenementCachetField),
+    [spectacleEvenements, evenementCachetField],
   );
   const eventRemiseTotal = useMemo(
-    () => sumField(cachetEvenements, evenementRemiseField),
-    [cachetEvenements, evenementRemiseField],
+    () => sumField(spectacleEvenements, evenementRemiseField),
+    [spectacleEvenements, evenementRemiseField],
   );
-
-  // In the "si non facturé" mode, those cachets/remises are listed with the Revenus as
-  // "non facturé" lines (and in the Excel), so the total can be traced line by line.
-  const unbilledEntries = useMemo(() => {
-    if (!evenementCachetSiNonFacture) return [];
-    const out = [];
-    for (const ev of cachetEvenements) {
-      const dateIso = (readDateIso(ev, evenementDateField) || "").slice(0, 10);
-      for (const [field, label] of [[evenementCachetField, "Cachet"], [evenementRemiseField, "Remise"]]) {
-        const m = field ? Number(ev.getCellValue(field)) || 0 : 0;
-        if (m) out.push({ id: `${ev.id}-${label}`, cat: "Non facturé (événements)", dateIso, desc: `${label} — ${ev.name}`, m, unbilled: true });
-      }
-    }
-    return out;
-  }, [evenementCachetSiNonFacture, cachetEvenements, evenementDateField, evenementCachetField, evenementRemiseField]);
   const eventCommissionTotal = useMemo(
     () => sumField(spectacleEvenements, evenementCommissionField),
     [spectacleEvenements, evenementCommissionField],
@@ -1746,9 +1725,10 @@ function ReportInner({ cfg }) {
     const fromDepenses = depMontantField
       ? spectacleDepenses.reduce((s, r) => s + Math.abs(Number(r.getCellValue(depMontantField)) || 0), 0)
       : 0;
-    return fromEvents + fromDepenses + saisiesTotal("depense");
+    const fromNegativeRevenus = negativeRevenuEntries.reduce((s, e) => s + e.m, 0);
+    return fromEvents + fromDepenses + fromNegativeRevenus + saisiesTotal("depense");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [eventCommissionTotal, spectacleDepenses, depMontantField, saisies]);
+  }, [eventCommissionTotal, spectacleDepenses, depMontantField, negativeRevenuEntries, saisies]);
 
   // --- Rapports par événement ---
 
@@ -1805,15 +1785,12 @@ function ReportInner({ cfg }) {
     depensesDescriptionField,
     // Same commission field as the monthly report, shown as e.g. "Commission 7e Ciel".
     commissionField: evenementCommissionField,
-    cachetField: evenementCachetField,
-    remiseField: evenementRemiseField,
-    cachetSiNonFacture: !!evenementCachetSiNonFacture,
     commissionLabel: producteur.name ? `Commission ${producteur.name}` : "Commission",
   }), [
     evenementDateField, evenementLieuField, revenusEvenementLinkField, revenusMontantField, revenusCompteField,
     revenusDateField, revenusDateFallbackField, revenusDescriptionField, depensesTable, depensesEvenementLinkField,
     depensesMontantField, depensesCompteField, depensesDateField, depensesDateFallbackField, depensesDescriptionField,
-    evenementCommissionField, evenementCachetField, evenementRemiseField, evenementCachetSiNonFacture, producteur.name,
+    evenementCommissionField, producteur.name,
   ]);
 
   // --- Save (create 1 Facture + 1 Revenu item per saisie row) ---
@@ -1922,7 +1899,7 @@ function ReportInner({ cfg }) {
         depenses: spectacleDepenses,
         depensesFields: dep,
         saisies,
-        unbilledEntries,
+        depenseEntries: negativeRevenuEntries,
       });
       setSavedMsg("Rapport téléchargé.");
     } catch (err) {
@@ -2025,7 +2002,7 @@ function ReportInner({ cfg }) {
       {mode === "evenements" ? (
         <EventReportsPanel
           events={allSpectacleEvenements}
-          revenusRecords={revenusRecords}
+          revenusRecords={revenusRecordsRaw}
           depensesRecords={depensesTable ? depensesRecords : []}
           cfg={eventReportsCfg}
           spectacleName={selectedSpectacle.name}
@@ -2123,7 +2100,6 @@ function ReportInner({ cfg }) {
           reportedIds={reportedRevenuIds}
           year={year}
           month={month}
-          extraEntries={unbilledEntries}
           totalLabel="Total revenus"
         />
       </div>
@@ -2138,9 +2114,10 @@ function ReportInner({ cfg }) {
           categorieField={dep.categorieField}
           descriptionField={dep.descriptionField}
           revenusFactureDates={revenusFactureDates}
-          reportedIds={depensesTable ? reportedDepenseIds : reportedRevenuIds}
+          reportedIds={depensesTable ? reportedDepenseAndRevenuIds : reportedRevenuIds}
           year={year}
           month={month}
+          extraEntries={negativeRevenuEntries}
           totalLabel="Total dépenses"
         />
       </div>

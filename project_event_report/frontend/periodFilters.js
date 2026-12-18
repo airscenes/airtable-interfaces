@@ -84,7 +84,8 @@ export function belongsToSpectacle(rec, field, spectacleId, spectacleName) {
  * on an État de compte (rattrapages). Future records and records reconciled on another État
  * (`excludeIds`) are left out. Without `dateFields`, only the spectacle filter applies; a record
  * with no date at all is left out (it can't be placed in a month), unless `includeUndated` is set:
- * it then shows until it is on an État.
+ * it then shows until it is on an État. `anyDate`: every record of the spectacle not on another
+ * État, whatever its date (future ones included).
  */
 /**
  * Revenus / Dépenses of the monthly report. A line tied to a booking (keys such as "p:<projetId>"
@@ -92,7 +93,9 @@ export function belongsToSpectacle(rec, field, spectacleId, spectacleName) {
  * its date: shown when one of its bookings is shown in the report (`shownKeys`), or was already
  * reported on an earlier État (`reportedKeys`: a line invoiced afterwards, e.g. an overage, lands
  * on the next report instead of never showing). A line tied to no booking (general line of the
- * spectacle) keeps the date rule of filterForPeriod. Lines on another État (`excludeIds`) never show.
+ * spectacle) keeps the date rule of filterForPeriod, or with `anyDate` shows whatever its date
+ * (dépenses of the spectacle go to the next report until they are on an État). Lines on another
+ * État (`excludeIds`) never show.
  */
 export function filterLinesForReport(records, { bookingKeys, shownKeys, reportedKeys, ...periodOpts }) {
   if (!periodOpts.spectacleId) return [];
@@ -107,11 +110,12 @@ export function filterLinesForReport(records, { bookingKeys, shownKeys, reported
   return [...booked, ...filterForPeriod(general, periodOpts)];
 }
 
-export function filterForPeriod(records, { spectacleField, spectacleId, spectacleName, dateFields = [], year, month, excludeIds, includeUndated = false }) {
+export function filterForPeriod(records, { spectacleField, spectacleId, spectacleName, dateFields = [], year, month, excludeIds, includeUndated = false, anyDate = false }) {
   if (!spectacleId) return [];
   const dated = dateFields.some(Boolean);
   return (records || []).filter((rec) => {
     if (spectacleField && !belongsToSpectacle(rec, spectacleField, spectacleId, spectacleName)) return false;
+    if (anyDate) return !(excludeIds && excludeIds.has(rec.id));
     if (!dated) return true;
     const d = readDateIso(rec, ...dateFields);
     const undatedOk = includeUndated && !parseIsoParts(d);
